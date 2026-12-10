@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"devpilot/internal/model"
+	"devpilot/internal/report"
 	"devpilot/internal/security"
 )
 
@@ -72,12 +73,8 @@ func RenderStatic(w io.Writer, r *model.Report, opts RenderOptions) error {
 	out.WriteString(headerBox.Render(strings.Join(headerLines, "\n")))
 	out.WriteString("\n")
 
-	// 2. Sorted Findings (Grounded -> Caution -> Clear)
-	sorted := make([]model.Finding, len(sanitized.Findings))
-	copy(sorted, sanitized.Findings)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return severityWeight(sorted[i].Severity) < severityWeight(sorted[j].Severity)
-	})
+	// 2. Sorted Findings (Grounded -> Caution -> Clear, then ID ascending)
+	sorted := report.SortFindings(sanitized.Findings)
 
 	labelStyle := lipgloss.NewStyle().Bold(true)
 	for _, f := range sorted {
@@ -191,19 +188,6 @@ func severityColor(sev model.Severity) color.Color {
 		return lipgloss.Green
 	default:
 		return lipgloss.White
-	}
-}
-
-func severityWeight(s model.Severity) int {
-	switch s {
-	case model.SeverityGrounded:
-		return 0
-	case model.SeverityCaution:
-		return 1
-	case model.SeverityClear:
-		return 2
-	default:
-		return 3
 	}
 }
 

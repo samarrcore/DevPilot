@@ -19,6 +19,7 @@ func RenderJSON(w io.Writer, r *model.Report) error {
 	}
 
 	sanitized := security.SanitizeReport(r)
+	sanitized.Findings = SortFindings(sanitized.Findings)
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)

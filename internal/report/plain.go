@@ -29,12 +29,8 @@ func RenderPlain(w io.Writer, r *model.Report) error {
 	fmt.Fprintf(&b, "Time:   %s\n", sanitized.Timestamp.Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintln(&b, strings.Repeat("-", 60))
 
-	// Sort findings: Grounded first, then Caution, then Clear
-	sorted := make([]model.Finding, len(sanitized.Findings))
-	copy(sorted, sanitized.Findings)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return severityWeight(sorted[i].Severity) < severityWeight(sorted[j].Severity)
-	})
+	// Sort findings: Grounded -> Caution -> Clear, then ID ascending
+	sorted := SortFindings(sanitized.Findings)
 
 	for _, f := range sorted {
 		badge := badgeFor(f.Severity)
@@ -88,19 +84,6 @@ func RenderPlain(w io.Writer, r *model.Report) error {
 	clean := security.StripControlSequences(b.String())
 	_, err := io.WriteString(w, clean)
 	return err
-}
-
-func severityWeight(s model.Severity) int {
-	switch s {
-	case model.SeverityGrounded:
-		return 0 // highest priority
-	case model.SeverityCaution:
-		return 1
-	case model.SeverityClear:
-		return 2
-	default:
-		return 3
-	}
 }
 
 func badgeFor(s model.Severity) string {

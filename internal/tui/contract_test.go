@@ -116,3 +116,74 @@ func TestSharedContract_TUI_Plain_JSON(t *testing.T) {
 		}
 	}
 }
+
+func TestContract_FindingOrderIdenticalAcrossOutputs(t *testing.T) {
+	fixedClock := model.Clock(func() time.Time {
+		return time.Date(2026, 12, 10, 20, 0, 0, 0, time.UTC)
+	})
+
+	// Deliberately scrambled input order across severities and IDs.
+	scrambled := &model.Report{
+		Timestamp: fixedClock.Now(),
+		TargetDir: `C:\projects\sample`,
+		Findings: []model.Finding{
+			{ID: "RULE-Z-CLEAR", Title: "Z clear", Category: model.CategoryTooling, Severity: model.SeverityClear, Verify: "git --version"},
+			{ID: "RULE-B-CAUTION", Title: "B caution", Category: model.CategoryMachine, Severity: model.SeverityCaution, Verify: "java -version"},
+			{ID: "RULE-Z-GROUNDED", Title: "Z grounded", Category: model.CategoryTooling, Severity: model.SeverityGrounded, Verify: "node -v"},
+			{ID: "RULE-A-CLEAR", Title: "A clear", Category: model.CategoryTooling, Severity: model.SeverityClear, Verify: "npm -v"},
+			{ID: "RULE-A-GROUNDED", Title: "A grounded", Category: model.CategoryTooling, Severity: model.SeverityGrounded, Verify: "adb version"},
+			{ID: "RULE-A-CAUTION", Title: "A caution", Category: model.CategoryMachine, Severity: model.SeverityCaution, Verify: "gradle -v"},
+		},
+	}
+	scrambled.ComputeSummary()
+
+	wantOrder := []string{
+		"RULE-A-GROUNDED",
+		"RULE-Z-GROUNDED",
+		"RULE-A-CAUTION",
+		"RULE-B-CAUTION",
+		"RULE-A-CLEAR",
+		"RULE-Z-CLEAR",
+	}
+
+	var plainBuf, jsonBuf, tuiBuf bytes.Buffer
+	if err := report.RenderPlain(&plainBuf, scrambled); err != nil {
+		t.Fatalf("RenderPlain failed: %v", err)
+	}
+	if err := report.RenderJSON(&jsonBuf, scrambled); err != nil {
+		t.Fatalf("RenderJSON failed: %v", err)
+	}
+	if err := RenderStatic(&tuiBuf, scrambled, RenderOptions{NoColor: true, Clock: fixedClock}); err != nil {
+		t.Fatalf("RenderStatic failed: %v", err)
+	}
+
+	// 1. JSON order
+	var parsed model.Report
+	if err := json.Unmarshal(jsonBuf.Bytes(), &parsed); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	jsonOrder := make([]string, len(parsed.Findings))
+	for i, f := range parsed.Findings {
+		jsonOrder[i] = f.ID
+	}
+
+	// 2. Plain and TUI order extracted from rendered byte offsets
+	idPattern := regexp.MustCompile(`RULE-[ABZ]-(?:GROUNDED|CAUTION|CLEAR)`)
+	plainOrder := idPattern.FindAllString(plainBuf.String(), -1)
+	tuiOrder := idPattern.FindAllString(stripANSIForContract(tuiBuf.String()), -1)
+
+	for name, got := range map[string][]string{
+		"json":  jsonOrder,
+		"plain": plainOrder,
+		"tui":   tuiOrder,
+	} {
+		if len(got) != len(wantOrder) {
+			t.Fatalf("%s order length = %d, want %d: %v", name, len(got), len(wantOrder), got)
+		}
+		for i := range wantOrder {
+			if got[i] != wantOrder[i] {
+				t.Fatalf("%s order[%d] = %q, want %q (full=%v)", name, i, got[i], wantOrder[i], got)
+			}
+		}
+	}
+}
