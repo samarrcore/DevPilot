@@ -17,6 +17,7 @@ import (
 	"devpilot/internal/report"
 	"devpilot/internal/rules"
 	"devpilot/internal/security"
+	"devpilot/internal/tui"
 )
 
 const version = "0.1.0-alpha"
@@ -54,7 +55,24 @@ func (d Deps) withDefaults() Deps {
 		d.Execer = probe.NewOSExecer()
 	}
 	d.Probes = fillProbeDefaults(d.Probes)
+	if d.RenderTUI == nil {
+		clock := d.Clock
+		d.RenderTUI = func(w io.Writer, r *model.Report, noColor bool) error {
+			return tui.RenderStatic(w, r, tui.RenderOptions{
+				NoColor: noColor,
+				Clock:   clock,
+			})
+		}
+	}
 	return d
+}
+
+func defaultDeps() Deps {
+	return Deps{
+		RenderTUI: func(w io.Writer, r *model.Report, noColor bool) error {
+			return tui.RenderStatic(w, r, tui.RenderOptions{NoColor: noColor})
+		},
+	}.withDefaults()
 }
 
 func defaultIsTTY() bool {
@@ -70,7 +88,7 @@ func defaultIsTTY() bool {
 }
 
 func main() {
-	os.Exit(runCLI(os.Args[1:], Deps{}))
+	os.Exit(runCLI(os.Args[1:], defaultDeps()))
 }
 
 func runCLI(args []string, deps Deps) int {
