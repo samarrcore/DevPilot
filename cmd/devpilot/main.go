@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"devpilot/internal/infer"
@@ -18,36 +21,93 @@ import (
 
 const version = "0.1.0-alpha"
 
+// Deps bundles external dependencies so CLI routing, mode selection, clock timing,
+// and probe failure handling can be tested deterministically without a real TTY.
+type Deps struct {
+	Clock     model.Clock
+	Stdout    io.Writer
+	Stderr    io.Writer
+	IsTTY     func() bool
+	Getenv    func(string) string
+	Execer    probe.Execer
+	Probes    ProbeFuncs
+	RenderTUI func(w io.Writer, r *model.Report, noColor bool) error
+}
+
+func (d Deps) withDefaults() Deps {
+	if d.Clock == nil {
+		d.Clock = time.Now
+	}
+	if d.Stdout == nil {
+		d.Stdout = os.Stdout
+	}
+	if d.Stderr == nil {
+		d.Stderr = os.Stderr
+	}
+	if d.IsTTY == nil {
+		d.IsTTY = defaultIsTTY
+	}
+	if d.Getenv == nil {
+		d.Getenv = os.Getenv
+	}
+	if d.Execer == nil {
+		d.Execer = probe.NewOSExecer()
+	}
+	d.Probes = fillProbeDefaults(d.Probes)
+	return d
+}
+
+func defaultIsTTY() bool {
+	stdoutInfo, err := os.Stdout.Stat()
+	if err != nil || (stdoutInfo.Mode()&os.ModeCharDevice) == 0 {
+		return false
+	}
+	stdinInfo, err := os.Stdin.Stat()
+	if err != nil || (stdinInfo.Mode()&os.ModeCharDevice) == 0 {
+		return false
+	}
+	return true
+}
+
 func main() {
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(2)
+	os.Exit(runCLI(os.Args[1:], Deps{}))
+}
+
+func runCLI(args []string, deps Deps) int {
+	deps = deps.withDefaults()
+
+	if len(args) == 0 {
+		printUsage(deps.Stdout)
+		return 2
 	}
 
-	command := os.Args[1]
+	command := args[0]
 
 	switch command {
 	case "preflight", "doctor":
-		runPreflight(os.Args[2:])
+		return runPreflight(args[1:], deps)
 	case "version", "--version", "-v":
-		fmt.Printf("DevPilot v%s\n", version)
-		os.Exit(0)
+		fmt.Fprintf(deps.Stdout, "DevPilot v%s\n", version)
+		return 0
 	case "help", "--help", "-h":
-		printUsage()
-		os.Exit(0)
+		printUsage(deps.Stdout)
+		return 0
 	default:
 		// If user passes flags directly like `devpilot --json` without explicit `preflight` subcommand, default to preflight
-		if len(command) > 0 && command[0] == '-' {
-			runPreflight(os.Args[1:])
-			return
+		if strings.HasPrefix(command, "-") {
+			return runPreflight(args, deps)
 		}
-		fmt.Fprintf(os.Stderr, "Unknown command %q. Run 'devpilot help' for available commands.\n", command)
-		os.Exit(2)
+		safeCmd := security.RedactString(security.RedactPath(command))
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Unknown command %q. Run 'devpilot help' for available commands.", safeCmd))
+		return 2
 	}
 }
 
-func printUsage() {
-	fmt.Print(`DevPilot - Local-first development environment flight doctor
+func printUsage(w io.Writer) {
+	if w == nil {
+		return
+	}
+	fmt.Fprint(w, `DevPilot - Local-first development environment flight doctor
 
 Usage:
   devpilot preflight [flags]    Run environment preflight checks (alias: doctor)
@@ -61,67 +121,180 @@ Flags:
 `)
 }
 
-func runPreflight(args []string) {
-	fs := flag.NewFlagSet("preflight", flag.ExitOnError)
+func writeStderrLine(w io.Writer, msg string) {
+	if w == nil {
+		return
+	}
+	clean := security.RedactString(msg)
+	clean = strings.ReplaceAll(clean, "\n", " ")
+	clean = strings.TrimSpace(clean)
+	if clean != "" {
+		fmt.Fprintln(w, clean)
+	}
+}
+
+func formatFlagParseError(err error) string {
+	msg := err.Error()
+	// flag.Parse formats invalid flag values with %q, which escapes raw control
+	// bytes and doubles backslashes before RedactString can strip them.
+	if strings.Contains(msg, "invalid boolean value") || strings.Contains(msg, "invalid value") {
+		return "Error parsing flags: invalid flag value. Run 'devpilot help' for usage."
+	}
+	return "Error parsing flags: " + security.RedactString(security.RedactPath(msg))
+}
+
+func isCIEnv(getenv func(string) string) bool {
+	return getenv("CI") != "" || getenv("GITHUB_ACTIONS") != "" || getenv("TF_BUILD") != ""
+}
+
+func runPreflight(args []string, deps Deps) int {
+	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	dirFlag := fs.String("dir", ".", "Target project directory")
 	jsonFlag := fs.Bool("json", false, "Output report as JSON")
 	plainFlag := fs.Bool("plain", false, "Output plain text format")
 
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printUsage(deps.Stdout)
+			return 0
+		}
+		writeStderrLine(deps.Stderr, formatFlagParseError(err))
+		return 2
+	}
+
+	if fs.NArg() > 0 {
+		safeArg := security.RedactString(security.RedactPath(fs.Arg(0)))
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Unexpected positional argument %q. Run 'devpilot help' for usage.", safeArg))
+		return 2
+	}
 
 	targetDir, err := filepath.Abs(*dirFlag)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error resolving directory: %v\n", err)
-		os.Exit(2)
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Error resolving directory: %v", err))
+		return 2
 	}
 
 	info, err := os.Stat(targetDir)
 	if err != nil || !info.IsDir() {
-		fmt.Fprintf(os.Stderr, "Error: directory %q does not exist\n", *dirFlag)
-		os.Exit(2)
+		safeDir := security.RedactString(security.RedactPath(*dirFlag))
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Error: directory %q does not exist", safeDir))
+		return 2
+	}
+
+	conflictJSONPlain := *jsonFlag && *plainFlag
+	if conflictJSONPlain {
+		writeStderrLine(deps.Stderr, "Notice: --json and --plain cannot be used together; emitting JSON and exiting with code 2.")
 	}
 
 	// 1. Infer requirements from target project repo
 	expected, err := infer.Infer(targetDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to read project manifests: %v\n", err)
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Warning: failed to read project manifests: %v", err))
 	}
 
-	// 2. Safe allowlisted probe
-	execer := probe.NewOSExecer()
+	// 2. Safe allowlisted probes with panic recovery and failure normalization
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// 2. Safe allowlisted probes
-	nodeActual := probe.ProbeNode(ctx, execer)
-	npmActual := probe.ProbeNpm(ctx, execer)
-	gitActual := probe.ProbeGit(ctx, execer)
-	javaActual := probe.ProbeJava(ctx, execer)
-	adbActual := probe.ProbeAdb(ctx, execer)
-	gradleActual := probe.ProbeGradle(ctx, execer)
-	androidSdkActual := probe.ProbeAndroidSDK()
-	winEnvActual := probe.ReadWindowsEnvironment()
+	failedProbes := make(map[string]bool)
+	var degradedFindings []model.Finding
 
-	// 3. Rule evaluation
+	nodeActual, nodeFail := runSafely("node", func() (probe.NodeResult, error) {
+		return deps.Probes.Node(ctx, deps.Execer)
+	})
+	if nodeFail != nil {
+		failedProbes["node"] = true
+		degradedFindings = append(degradedFindings, *nodeFail)
+	}
+
+	npmActual, npmFail := runSafely("npm", func() (probe.ToolResult, error) {
+		return deps.Probes.Npm(ctx, deps.Execer)
+	})
+	if npmFail != nil {
+		failedProbes["npm"] = true
+		degradedFindings = append(degradedFindings, *npmFail)
+	}
+
+	gitActual, gitFail := runSafely("git", func() (probe.ToolResult, error) {
+		return deps.Probes.Git(ctx, deps.Execer)
+	})
+	if gitFail != nil {
+		failedProbes["git"] = true
+		degradedFindings = append(degradedFindings, *gitFail)
+	}
+
+	javaActual, javaFail := runSafely("java", func() (probe.ToolResult, error) {
+		return deps.Probes.Java(ctx, deps.Execer)
+	})
+	if javaFail != nil {
+		failedProbes["java"] = true
+		degradedFindings = append(degradedFindings, *javaFail)
+	}
+
+	adbActual, adbFail := runSafely("adb", func() (probe.ToolResult, error) {
+		return deps.Probes.Adb(ctx, deps.Execer)
+	})
+	if adbFail != nil {
+		failedProbes["adb"] = true
+		degradedFindings = append(degradedFindings, *adbFail)
+	}
+
+	gradleActual, gradleFail := runSafely("gradle", func() (probe.ToolResult, error) {
+		return deps.Probes.Gradle(ctx, deps.Execer)
+	})
+	if gradleFail != nil {
+		failedProbes["gradle"] = true
+		degradedFindings = append(degradedFindings, *gradleFail)
+	}
+
+	androidSdkActual, androidSdkFail := runSafely("android_sdk", func() (probe.AndroidSDKResult, error) {
+		return deps.Probes.AndroidSDK()
+	})
+	if androidSdkFail != nil {
+		failedProbes["android_sdk"] = true
+		degradedFindings = append(degradedFindings, *androidSdkFail)
+	}
+
+	winEnvActual, winEnvFail := runSafely("windows_env", func() (probe.WindowsEnvResult, error) {
+		return deps.Probes.WindowsEnv()
+	})
+	if winEnvFail != nil {
+		failedProbes["windows_env"] = true
+		degradedFindings = append(degradedFindings, *winEnvFail)
+	}
+
+	// 3. Rule evaluation (skip evaluators for any failed probe)
 	var findings []model.Finding
+	findings = append(findings, degradedFindings...)
 
-	// Tooling rules
-	findings = append(findings, rules.EvaluateNode(nodeActual, expected))
-	findings = append(findings, rules.EvaluateNpm(npmActual))
-	findings = append(findings, rules.EvaluateGit(gitActual))
-	findings = append(findings, rules.EvaluateJava(javaActual, winEnvActual, expected))
-	findings = append(findings, rules.EvaluateAndroid(androidSdkActual, adbActual, expected)...)
-
-	// Machine / Windows environment rules
-	findings = append(findings, rules.EvaluateWindowsEnvironment(winEnvActual)...)
+	if !failedProbes["node"] {
+		findings = append(findings, rules.EvaluateNode(nodeActual, expected))
+	}
+	if !failedProbes["npm"] {
+		findings = append(findings, rules.EvaluateNpm(npmActual))
+	}
+	if !failedProbes["git"] {
+		findings = append(findings, rules.EvaluateGit(gitActual))
+	}
+	if !failedProbes["java"] && !failedProbes["windows_env"] {
+		findings = append(findings, rules.EvaluateJava(javaActual, winEnvActual, expected))
+	}
+	if !failedProbes["android_sdk"] || !failedProbes["adb"] {
+		androidFindings := rules.EvaluateAndroid(androidSdkActual, adbActual, expected)
+		findings = append(findings, filterFindingsForFailedProbes(androidFindings, failedProbes)...)
+	}
+	if !failedProbes["windows_env"] {
+		findings = append(findings, rules.EvaluateWindowsEnvironment(winEnvActual)...)
+	}
 
 	// Declarative YAML rule packs & compatibility matrices
 	engine, err := rules.NewEngine()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to initialize YAML rule engine: %v\n", err)
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Warning: failed to initialize YAML rule engine: %v", err))
 	} else {
 		if err := engine.LoadProjectRules(targetDir); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to load project custom rules: %v\n", err)
+			writeStderrLine(deps.Stderr, fmt.Sprintf("Warning: failed to load project custom rules: %v", err))
 		}
 		evalCtx := rules.EvaluationContext{
 			Expected:   expected,
@@ -134,36 +307,42 @@ func runPreflight(args []string) {
 			AndroidSDK: androidSdkActual,
 			WinEnv:     winEnvActual,
 		}
-		engineFindings := engine.Evaluate(evalCtx)
+		engineFindings := filterFindingsForFailedProbes(engine.Evaluate(evalCtx), failedProbes)
 		findings = rules.MergeFindings(findings, engineFindings)
 	}
 
-	// 4. Construct final report with redacted target path
+	// 4. Construct final report with redacted target path and injected clock timestamp
 	rep := &model.Report{
-		Timestamp: time.Now(),
+		Timestamp: deps.Clock.Now(),
 		TargetDir: security.RedactPath(targetDir),
 		Findings:  findings,
 	}
 	rep.ComputeSummary()
 
-	// 5. Render report
-	if *jsonFlag {
-		if err := report.RenderJSON(os.Stdout, rep); err != nil {
-			fmt.Fprintf(os.Stderr, "Error rendering JSON: %v\n", err)
-			os.Exit(2)
-		}
-	} else {
-		// In M1, default is plain output (--plain or standard)
-		_ = plainFlag
-		if err := report.RenderPlain(os.Stdout, rep); err != nil {
-			fmt.Fprintf(os.Stderr, "Error rendering report: %v\n", err)
-			os.Exit(2)
-		}
+	// 5. Render report according to terminal mode precedence
+	var renderErr error
+	switch {
+	case *jsonFlag:
+		renderErr = report.RenderJSON(deps.Stdout, rep)
+	case *plainFlag || !deps.IsTTY() || isCIEnv(deps.Getenv) || deps.Getenv("TERM") == "dumb":
+		renderErr = report.RenderPlain(deps.Stdout, rep)
+	case deps.RenderTUI != nil:
+		noColor := deps.Getenv("NO_COLOR") != ""
+		renderErr = deps.RenderTUI(deps.Stdout, rep, noColor)
+	default:
+		renderErr = report.RenderPlain(deps.Stdout, rep)
 	}
 
-	// Exit code: 1 if Grounded blockers found, 0 otherwise
-	if rep.Summary.Grounded > 0 {
-		os.Exit(1)
+	if renderErr != nil {
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Error rendering report: %v", renderErr))
+		return 2
 	}
-	os.Exit(0)
+
+	if conflictJSONPlain {
+		return 2
+	}
+	if rep.Summary.Grounded > 0 {
+		return 1
+	}
+	return 0
 }
