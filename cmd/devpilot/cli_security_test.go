@@ -300,3 +300,119 @@ func TestCLI_InjectedFailingProbeSanitizesSecretsAndStack(t *testing.T) {
 		})
 	}
 }
+
+func TestNoUserProfilePathInAnyOutput(t *testing.T) {
+	dir := t.TempDir()
+	pkg := `{"name":"profile-path-fixture","engines":{"node":">=18.0.0"}}`
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(pkg), 0o600); err != nil {
+		t.Fatalf("failed to write package.json fixture: %v", err)
+	}
+
+	userProfile := os.Getenv("USERPROFILE")
+	if userProfile == "" {
+		userProfile = `C:\Users\profilepilot`
+		t.Setenv("USERPROFILE", userProfile)
+		t.Setenv("USERNAME", "profilepilot")
+	}
+	localAppData := os.Getenv("LOCALAPPDATA")
+	if localAppData == "" {
+		localAppData = filepath.Join(userProfile, "AppData", "Local")
+		t.Setenv("LOCALAPPDATA", localAppData)
+	}
+	appData := os.Getenv("APPDATA")
+	if appData == "" {
+		appData = filepath.Join(userProfile, "AppData", "Roaming")
+		t.Setenv("APPDATA", appData)
+	}
+
+	// Verify the fixture or probe paths actually exercise a C:\Users\ path before redaction.
+	probeNodePath := filepath.Join(userProfile, "tools", "node.exe")
+	probeNpmPath := filepath.Join(appData, "npm", "npm.cmd")
+	probeSDKPath := filepath.Join(localAppData, "Android", "Sdk")
+	probeADBPath := filepath.Join(localAppData, "Android", "Sdk", "platform-tools", "adb.exe")
+
+	probes := healthyProbeFuncs()
+	probes.Node = func(ctx context.Context, execer probe.Execer) (probe.NodeResult, error) {
+		return probe.NodeResult{
+			Found:   true,
+			Version: "20.11.0",
+			Path:    probeNodePath,
+		}, nil
+	}
+	probes.Npm = func(ctx context.Context, execer probe.Execer) (probe.ToolResult, error) {
+		return probe.ToolResult{
+			Name:    "npm",
+			Found:   true,
+			Version: "10.2.4",
+			Path:    probeNpmPath,
+		}, nil
+	}
+	probes.Adb = func(ctx context.Context, execer probe.Execer) (probe.ToolResult, error) {
+		return probe.ToolResult{
+			Name:    "adb",
+			Found:   true,
+			Version: "1.0.41",
+			Path:    probeADBPath,
+		}, nil
+	}
+	probes.AndroidSDK = func() (probe.AndroidSDKResult, error) {
+		return probe.AndroidSDKResult{
+			EnvSet:           true,
+			EnvName:          "ANDROID_HOME",
+			DirectoryExists:  true,
+			HasPlatformTools: true,
+			RedactedPath:     probeSDKPath,
+		}, nil
+	}
+	probes.Java = func(ctx context.Context, execer probe.Execer) (probe.ToolResult, error) {
+		return probe.ToolResult{Name: "java", Found: true, Version: "17.0.10", Path: `~\jdk\bin\java.exe`}, nil
+	}
+	probes.WindowsEnv = func() (probe.WindowsEnvResult, error) {
+		return probe.WindowsEnvResult{
+			EffectivePSPolicy: "RemoteSigned",
+			JavaHomeSet:       true,
+			JavaHomeValid:     true,
+			JavaHomeRedacted:  filepath.Join(userProfile, "jdk-17"),
+		}, nil
+	}
+
+	modes := []struct {
+		name  string
+		args  []string
+		isTTY bool
+	}{
+		{name: "plain", args: []string{"preflight", "--plain", "--dir", dir}, isTTY: false},
+		{name: "json", args: []string{"preflight", "--json", "--dir", dir}, isTTY: false},
+		{name: "tui", args: []string{"preflight", "--dir", dir}, isTTY: true},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			deps := testDeps(&out, &errBuf, probes)
+			deps.IsTTY = func() bool { return mode.isTTY }
+			deps.Getenv = func(k string) string {
+				switch k {
+				case "CI", "GITHUB_ACTIONS", "TF_BUILD", "TERM", "NO_COLOR":
+					return ""
+				default:
+					return os.Getenv(k)
+				}
+			}
+
+			code := runCLI(mode.args, deps)
+			if code != 0 {
+				t.Fatalf("%s expected exit 0, got %d (stderr: %s)", mode.name, code, errBuf.String())
+			}
+
+			combined := out.String() + "\n" + errBuf.String()
+			lower := strings.ToLower(combined)
+			if strings.Contains(lower, `c:\users\`) || strings.Contains(lower, `c:\\users\\`) {
+				t.Fatalf("%s leaked user profile path (C:\\Users\\):\n%s", mode.name, combined)
+			}
+			if !strings.Contains(combined, `~\`) && !strings.Contains(combined, `~\\`) {
+				t.Fatalf("%s expected redacted ~\\ user profile path in output:\n%s", mode.name, combined)
+			}
+		})
+	}
+}
