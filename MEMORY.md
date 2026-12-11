@@ -8,9 +8,9 @@ This file tracks daily achievements and upcoming work so every new session begin
 ---
 
 ## Current Snapshot
-- **Active Milestone:** M5b (In progress — `ProgressEvent`, headless `tui.Model` `Update`/`View`, copy-on-write fix `abdd6f9`, and stream-close isolation test `0ae603e` landed; ADR 0002/0003 reconciled in `62dc0d6`–`89b9600`; next: Phase 2 security checks, `listenProgress`, and live coordinator wiring)
+- **Active Milestone:** M5b complete (automated gates green + manual Windows Terminal / `conhost.exe` verified at `09bee9f`; ready for M6 planning next session; `m5b-verified` tag not yet created)
 - **M5a Tags on Origin:** `m5a-candidate` (975fa9e) was pushed to origin in error. It is superseded by `m5a-verified` (16d3327, peeled d953903). Both remain on origin. Do not delete or move either.
-- **M5b Baseline:** `0ae603e` (matching `origin/main` before gap-closure docs)
+- **M5b Baseline:** `09bee9f` (pushed to `origin/main` with this `MEMORY.md` update)
 - **Process Rules:**
   - Verify every "applied" edit with `git show <hash>` before accepting it.
   - Agent reports must cite file and line from the committed file, with the commit hash.
@@ -57,12 +57,14 @@ This file tracks daily achievements and upcoming work so every new session begin
 - Implemented `ProgressKind`, `ProgressEvent`, and `NewProgressEvent` in `internal/model/progress.go` with unit tests (`0a4ee68`).
 - Implemented headless `tui.Model` (`Init`, `Update`, `View`) in `internal/tui/live.go` with unit tests (`TestLive*` + `TestLiveTUI_ImportBoundary`, `49b3d35`), strengthened view redaction & `StepID` redaction (`2441de0`), copy-on-write fix (`abdd6f9`), and stream-close snapshot isolation test (`0ae603e`).
 - Reconciled ADR 0002 & ADR 0003 with current code (`62dc0d6`, `89bc362`, `fa1dc2e`, `89b9600`).
+- Added live model security tests (`internal/tui/live_security_test.go`, `1438996`).
+- Implemented bounded `<-chan model.ProgressEvent` coordinator, `ListenProgress` `tea.Cmd`, headless `tea.NewProgram` & `tea.WithoutCatchPanics()` + `p.Kill()` panic recovery, `shouldRunLive` routing, and post-`Run()` `RenderStatic` output (`99dcd6f`, `cd83e1c`, `45878d5`), all passing `CGO_ENABLED=1 go test -race -count=20`.
+- Completed Security Auditor & Devil's Advocate M5b reviews with zero open security findings (`69bd07f`).
+- Fixed `conhost.exe` post-`Run()` `ENABLE_VIRTUAL_TERMINAL_PROCESSING` console mode in `cmd/devpilot/vt_windows.go` (`d7e6b84`) and recorded Phase 6 criteria table + user manual verification results in `docs/milestones/M5.md` (`09bee9f`).
 - Race toolchain: MSYS2 UCRT64 gcc at C:\msys64\ucrt64\bin\gcc.exe; CGO_ENABLED=1 required for go test -race.
 - Race rule: every concurrency step ships with a race-clean test run at -count=20 before acceptance.
 
 #### Planned / Left to Do
-1. **M5b Concurrency Steps (`listenProgress`, `cmd/devpilot` coordinator + live `tea.Program` wrapper):**
-   - Implement `listenProgress` `tea.Cmd` (`internal/tui/`), bounded `<-chan model.ProgressEvent` coordinator, `tea.WithoutCatchPanics()` + `p.Kill()` panic recovery, and post-`Run()` `RenderStatic` stdout output (`cmd/devpilot/main.go`).
-   - Ship each concurrency step with cancellation tests (`ctx` cancel & `q`/`ctrl+c`) verified via `CGO_ENABLED=1 go test -race -count=1` and `-count=20`.
-2. **M5b Manual Verification (Criterion 7):** `q`, `ctrl+c`, forced panic (~1s prompt return + typing echo), and full scan in Windows Terminal & `conhost.exe`.
-3. **Milestone 6, Milestone 7, v0.2/v1.0** as listed above.
+1. **Optional M5b Tag:** Decide whether to tag `m5b-verified` at milestone close (check `git ls-remote --tags origin` first).
+2. **Milestone 6 (Next):** Plan and execute M6 — expand `testdata/corpus/` to ~30 rules with expected diagnoses, precision/recall harness, and `Found=false` timeout -> `Caution` carryover.
+3. **Milestone 7 & v0.2/v1.0:** Packaging/release script (`M7`), then `diagnose`, `fix --dry-run`, `capture`, `verify`, `crew`.
