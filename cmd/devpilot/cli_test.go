@@ -926,3 +926,11 @@ func TestRunCLI_LivePath_CompletionExitCodesAndPanic(t *testing.T) {
 		}
 	})
 }
+
+func TestEnableVirtualTerminal_NonConsoleNoOp(t *testing.T) {
+	enableVirtualTerminal(nil)()
+
+	var buf bytes.Buffer
+	restore := enableVirtualTerminal(&buf)
+	restore()
+}

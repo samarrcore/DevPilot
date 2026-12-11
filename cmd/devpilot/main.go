@@ -61,6 +61,8 @@ func (d Deps) withDefaults() Deps {
 	if d.RenderTUI == nil {
 		clock := d.Clock
 		d.RenderTUI = func(w io.Writer, r *model.Report, noColor bool) error {
+			restore := enableVirtualTerminal(w)
+			defer restore()
 			return tui.RenderStatic(w, r, tui.RenderOptions{
 				NoColor: noColor,
 				Clock:   clock,
@@ -73,6 +75,8 @@ func (d Deps) withDefaults() Deps {
 func defaultDeps() Deps {
 	return Deps{
 		RenderTUI: func(w io.Writer, r *model.Report, noColor bool) error {
+			restore := enableVirtualTerminal(w)
+			defer restore()
 			return tui.RenderStatic(w, r, tui.RenderOptions{NoColor: noColor})
 		},
 		RunLive: runLivePreflight,
@@ -415,11 +419,14 @@ func runLivePreflightWithOptions(targetDir string, deps Deps, noColor bool, extr
 		return 1
 	}
 
-	if err := tui.RenderStatic(deps.Stdout, rep, tui.RenderOptions{
+	restoreVT := enableVirtualTerminal(deps.Stdout)
+	renderErr := tui.RenderStatic(deps.Stdout, rep, tui.RenderOptions{
 		NoColor: noColor,
 		Clock:   deps.Clock,
-	}); err != nil {
-		writeStderrLine(deps.Stderr, fmt.Sprintf("Error rendering report: %v", err))
+	})
+	restoreVT()
+	if renderErr != nil {
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Error rendering report: %v", renderErr))
 		return 2
 	}
 
