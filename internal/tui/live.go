@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -43,6 +44,9 @@ type Model struct {
 	streamClosed bool
 	quitting     bool
 	opts         RenderOptions
+	progressCtx  context.Context
+	progressCh   <-chan model.ProgressEvent
+	cancel       context.CancelFunc
 }
 
 // NewModel creates a live checklist Model configured with opts.
@@ -66,20 +70,73 @@ func NewModel(opts RenderOptions) Model {
 	}
 }
 
-// Init returns the initial spinner tick command.
+// NewLiveModel creates a live checklist Model wired to a bounded progress channel.
+func NewLiveModel(ctx context.Context, ch <-chan model.ProgressEvent, cancel context.CancelFunc, opts RenderOptions) Model {
+	m := NewModel(opts)
+	m.progressCtx = ctx
+	m.progressCh = ch
+	m.cancel = cancel
+	return m
+}
+
+// ListenProgress returns a Bubble Tea Cmd that reads a single ProgressEvent
+// from ch, respects ctx.Done(), handles channel closure (!ok), and recovers
+// from any unexpected panic so tea.WithoutCatchPanics() cannot crash the Cmd goroutine.
+func ListenProgress(ctx context.Context, ch <-chan model.ProgressEvent) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() (msg tea.Msg) {
+		defer func() {
+			if r := recover(); r != nil {
+				_ = r
+				msg = ProgressStreamClosedMsg{}
+			}
+		}()
+
+		if ctx == nil {
+			ev, ok := <-ch
+			if !ok {
+				return ProgressStreamClosedMsg{}
+			}
+			return ev
+		}
+
+		select {
+		case <-ctx.Done():
+			return ProgressStreamClosedMsg{}
+		case ev, ok := <-ch:
+			if !ok {
+				return ProgressStreamClosedMsg{}
+			}
+			return ev
+		}
+	}
+}
+
+// Init returns the initial spinner tick command, paired with ListenProgress when live.
 // spinner.Tick reads the wall clock; this is production-only, and frame stepping
 // ignores TickMsg.Time, so headless tests inject TickMsg directly and are unaffected.
 func (m Model) Init() tea.Cmd {
+	if m.progressCh != nil {
+		return tea.Batch(m.spinner.Tick, ListenProgress(m.progressCtx, m.progressCh))
+	}
 	return m.spinner.Tick
 }
 
 // Update handles live progress events, spinner ticks, window size updates,
-// quit keys, and stream closure without starting any goroutines.
+// quit keys, and stream closure without starting any goroutines directly.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case model.ProgressEvent:
 		m.cloneChecklist()
 		m.handleProgressEvent(msg)
+		if m.progressCh != nil {
+			if msg.Kind == model.ProgressReportReady {
+				return m, tea.Quit
+			}
+			return m, ListenProgress(m.progressCtx, m.progressCh)
+		}
 		return m, nil
 
 	case ProgressStreamClosedMsg:
@@ -88,6 +145,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.done = true
 		for i := range m.steps {
 			m.steps[i].Done = true
+		}
+		if m.progressCh != nil {
+			return m, tea.Quit
 		}
 		return m, nil
 
@@ -105,6 +165,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "q", "ctrl+c":
 			m.quitting = true
+			if m.cancel != nil {
+				m.cancel()
+			}
 			return m, tea.Quit
 		}
 		return m, nil

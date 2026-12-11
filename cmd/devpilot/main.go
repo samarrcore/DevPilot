@@ -205,84 +205,247 @@ func runPreflight(args []string, deps Deps) int {
 		writeStderrLine(deps.Stderr, "Notice: --json and --plain cannot be used together; emitting JSON and exiting with code 2.")
 	}
 
-	// 1. Infer requirements from target project repo
-	expected, err := infer.Infer(targetDir)
-	if err != nil {
-		writeStderrLine(deps.Stderr, fmt.Sprintf("Warning: failed to read project manifests: %v", err))
-	}
-
-	// 2. Safe allowlisted probes with panic recovery and failure normalization
+	// Run preflight scan (infer, probes, rules) and assemble sanitized report
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	rep := runPreflightScan(ctx, targetDir, deps, nil)
+
+	// 5. Render report according to terminal mode precedence
+	var renderErr error
+	switch {
+	case *jsonFlag:
+		renderErr = report.RenderJSON(deps.Stdout, rep)
+	case *plainFlag || !deps.IsTTY() || isCIEnv(deps.Getenv) || deps.Getenv("TERM") == "dumb":
+		renderErr = report.RenderPlain(deps.Stdout, rep)
+	case deps.RenderTUI != nil:
+		noColor := deps.Getenv("NO_COLOR") != ""
+		renderErr = deps.RenderTUI(deps.Stdout, rep, noColor)
+	default:
+		renderErr = report.RenderPlain(deps.Stdout, rep)
+	}
+
+	if renderErr != nil {
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Error rendering report: %v", renderErr))
+		return 2
+	}
+
+	if conflictJSONPlain {
+		return 2
+	}
+	if rep.Summary.Grounded > 0 {
+		return 1
+	}
+	return 0
+}
+
+const defaultCoordinatorBufSize = 32
+
+// startPreflightCoordinator runs the preflight scan in a background goroutine,
+// emitting progress events onto a bounded channel (capacity 32) with ctx.Done()
+// send guards and panic recovery, ending with ProgressReportReady before closing ch.
+func startPreflightCoordinator(ctx context.Context, targetDir string, deps Deps) (<-chan model.ProgressEvent, <-chan struct{}) {
+	return startPreflightCoordinatorWithCapacity(ctx, targetDir, deps, defaultCoordinatorBufSize, nil)
+}
+
+func startPreflightCoordinatorWithCapacity(
+	ctx context.Context,
+	targetDir string,
+	deps Deps,
+	bufSize int,
+	hook func(),
+) (<-chan model.ProgressEvent, <-chan struct{}) {
+	deps = deps.withDefaults()
+	ch := make(chan model.ProgressEvent, bufSize)
+	done := make(chan struct{})
+
+	send := func(ev model.ProgressEvent) bool {
+		select {
+		case ch <- ev:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	go func() {
+		defer close(done)
+		defer close(ch)
+		defer func() {
+			if r := recover(); r != nil {
+				f := buildProbeFailureFinding("preflight", "panic", fmt.Sprintf("coordinator panicked: %v", r))
+				stepEv := model.NewProgressEvent(model.ProgressStepFinished, deps.Clock)
+				stepEv.StepID = "coordinator:panic"
+				stepEv.Label = "Preflight check interrupted"
+				stepEv.Severity = model.SeverityCaution
+				stepEv.Note = "degraded (panic)"
+				_ = send(stepEv)
+
+				rep := &model.Report{
+					Timestamp: deps.Clock.Now(),
+					TargetDir: security.RedactPath(targetDir),
+					Findings:  []model.Finding{f},
+				}
+				rep.ComputeSummary()
+				readyEv := model.NewProgressEvent(model.ProgressReportReady, deps.Clock)
+				readyEv.Report = security.SanitizeReport(rep)
+				_ = send(readyEv)
+			}
+		}()
+
+		if hook != nil {
+			hook()
+		}
+
+		aborted := false
+		rep := runPreflightScan(ctx, targetDir, deps, func(ev model.ProgressEvent) {
+			if aborted {
+				return
+			}
+			if !send(ev) {
+				aborted = true
+			}
+		})
+		if aborted || ctx.Err() != nil {
+			return
+		}
+
+		readyEv := model.NewProgressEvent(model.ProgressReportReady, deps.Clock)
+		readyEv.Report = security.SanitizeReport(rep)
+		_ = send(readyEv)
+	}()
+
+	return ch, done
+}
+
+func runPreflightScan(ctx context.Context, targetDir string, deps Deps, emit func(model.ProgressEvent)) *model.Report {
+	emitStep := func(kind model.ProgressKind, stepID, label, note string, sev model.Severity) {
+		if emit == nil {
+			return
+		}
+		ev := model.NewProgressEvent(kind, deps.Clock)
+		ev.StepID = security.RedactString(security.StripControlSequences(stepID))
+		ev.Label = security.RedactString(label)
+		ev.Note = security.RedactString(note)
+		// Enforce ADR 0002 ("No Premature Per-Probe Severity"): probe:* never sets Severity.
+		if !strings.HasPrefix(ev.StepID, "probe:") {
+			ev.Severity = sev
+		}
+		emit(ev)
+	}
+
+	// 1. Infer requirements from target project repo
+	emitStep(model.ProgressStepStarted, "infer", "Inferring project requirements", "", "")
+	expected, err := infer.Infer(targetDir)
+	if err != nil {
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Warning: failed to read project manifests: %v", err))
+		emitStep(model.ProgressStepFinished, "infer", "Inferring project requirements", "warning reading manifests", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "infer", "Inferring project requirements", "ok", "")
+	}
+
+	// 2. Safe allowlisted probes with panic recovery and failure normalization
 	failedProbes := make(map[string]bool)
 	var degradedFindings []model.Finding
 
+	emitStep(model.ProgressStepStarted, "probe:node", "Checking Node.js", "", "")
 	nodeActual, nodeFail := runSafely("node", func() (probe.NodeResult, error) {
 		return deps.Probes.Node(ctx, deps.Execer)
 	})
 	if nodeFail != nil {
 		failedProbes["node"] = true
 		degradedFindings = append(degradedFindings, *nodeFail)
+		emitStep(model.ProgressStepFinished, "probe:node", "Checking Node.js", "degraded", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "probe:node", "Checking Node.js", "ok", "")
 	}
 
+	emitStep(model.ProgressStepStarted, "probe:npm", "Checking npm", "", "")
 	npmActual, npmFail := runSafely("npm", func() (probe.ToolResult, error) {
 		return deps.Probes.Npm(ctx, deps.Execer)
 	})
 	if npmFail != nil {
 		failedProbes["npm"] = true
 		degradedFindings = append(degradedFindings, *npmFail)
+		emitStep(model.ProgressStepFinished, "probe:npm", "Checking npm", "degraded", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "probe:npm", "Checking npm", "ok", "")
 	}
 
+	emitStep(model.ProgressStepStarted, "probe:git", "Checking Git", "", "")
 	gitActual, gitFail := runSafely("git", func() (probe.ToolResult, error) {
 		return deps.Probes.Git(ctx, deps.Execer)
 	})
 	if gitFail != nil {
 		failedProbes["git"] = true
 		degradedFindings = append(degradedFindings, *gitFail)
+		emitStep(model.ProgressStepFinished, "probe:git", "Checking Git", "degraded", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "probe:git", "Checking Git", "ok", "")
 	}
 
+	emitStep(model.ProgressStepStarted, "probe:java", "Checking Java", "", "")
 	javaActual, javaFail := runSafely("java", func() (probe.ToolResult, error) {
 		return deps.Probes.Java(ctx, deps.Execer)
 	})
 	if javaFail != nil {
 		failedProbes["java"] = true
 		degradedFindings = append(degradedFindings, *javaFail)
+		emitStep(model.ProgressStepFinished, "probe:java", "Checking Java", "degraded", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "probe:java", "Checking Java", "ok", "")
 	}
 
+	emitStep(model.ProgressStepStarted, "probe:adb", "Checking ADB", "", "")
 	adbActual, adbFail := runSafely("adb", func() (probe.ToolResult, error) {
 		return deps.Probes.Adb(ctx, deps.Execer)
 	})
 	if adbFail != nil {
 		failedProbes["adb"] = true
 		degradedFindings = append(degradedFindings, *adbFail)
+		emitStep(model.ProgressStepFinished, "probe:adb", "Checking ADB", "degraded", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "probe:adb", "Checking ADB", "ok", "")
 	}
 
+	emitStep(model.ProgressStepStarted, "probe:gradle", "Checking Gradle", "", "")
 	gradleActual, gradleFail := runSafely("gradle", func() (probe.ToolResult, error) {
 		return deps.Probes.Gradle(ctx, deps.Execer)
 	})
 	if gradleFail != nil {
 		failedProbes["gradle"] = true
 		degradedFindings = append(degradedFindings, *gradleFail)
+		emitStep(model.ProgressStepFinished, "probe:gradle", "Checking Gradle", "degraded", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "probe:gradle", "Checking Gradle", "ok", "")
 	}
 
+	emitStep(model.ProgressStepStarted, "probe:android_sdk", "Checking Android SDK", "", "")
 	androidSdkActual, androidSdkFail := runSafely("android_sdk", func() (probe.AndroidSDKResult, error) {
 		return deps.Probes.AndroidSDK()
 	})
 	if androidSdkFail != nil {
 		failedProbes["android_sdk"] = true
 		degradedFindings = append(degradedFindings, *androidSdkFail)
+		emitStep(model.ProgressStepFinished, "probe:android_sdk", "Checking Android SDK", "degraded", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "probe:android_sdk", "Checking Android SDK", "ok", "")
 	}
 
+	emitStep(model.ProgressStepStarted, "probe:windows_env", "Checking Windows environment", "", "")
 	winEnvActual, winEnvFail := runSafely("windows_env", func() (probe.WindowsEnvResult, error) {
 		return deps.Probes.WindowsEnv()
 	})
 	if winEnvFail != nil {
 		failedProbes["windows_env"] = true
 		degradedFindings = append(degradedFindings, *winEnvFail)
+		emitStep(model.ProgressStepFinished, "probe:windows_env", "Checking Windows environment", "degraded", "")
+	} else {
+		emitStep(model.ProgressStepFinished, "probe:windows_env", "Checking Windows environment", "ok", "")
 	}
 
 	// 3. Rule evaluation (skip evaluators for any failed probe)
+	emitStep(model.ProgressStepStarted, "rules:evaluate", "Evaluating rules & compatibility", "", "")
 	var findings []model.Finding
 	findings = append(findings, degradedFindings...)
 
@@ -337,30 +500,13 @@ func runPreflight(args []string, deps Deps) int {
 	}
 	rep.ComputeSummary()
 
-	// 5. Render report according to terminal mode precedence
-	var renderErr error
-	switch {
-	case *jsonFlag:
-		renderErr = report.RenderJSON(deps.Stdout, rep)
-	case *plainFlag || !deps.IsTTY() || isCIEnv(deps.Getenv) || deps.Getenv("TERM") == "dumb":
-		renderErr = report.RenderPlain(deps.Stdout, rep)
-	case deps.RenderTUI != nil:
-		noColor := deps.Getenv("NO_COLOR") != ""
-		renderErr = deps.RenderTUI(deps.Stdout, rep, noColor)
-	default:
-		renderErr = report.RenderPlain(deps.Stdout, rep)
-	}
-
-	if renderErr != nil {
-		writeStderrLine(deps.Stderr, fmt.Sprintf("Error rendering report: %v", renderErr))
-		return 2
-	}
-
-	if conflictJSONPlain {
-		return 2
-	}
+	evalSev := model.SeverityClear
 	if rep.Summary.Grounded > 0 {
-		return 1
+		evalSev = model.SeverityGrounded
+	} else if rep.Summary.Caution > 0 {
+		evalSev = model.SeverityCaution
 	}
-	return 0
+	emitStep(model.ProgressStepFinished, "rules:evaluate", "Evaluating rules & compatibility", "", evalSev)
+
+	return rep
 }

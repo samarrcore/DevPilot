@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"go/parser"
 	"go/token"
 	"strings"
@@ -375,6 +376,56 @@ func TestLiveModel_StreamClosedDoesNotMutateEarlierCopy(t *testing.T) {
 			t.Fatalf("updated m.steps[%d].Done = false, want true: %+v", i, s)
 		}
 	}
+}
+
+func TestListenProgress_ReceivesEventCancelAndClosedChannel(t *testing.T) {
+	clock := model.Clock(func() time.Time {
+		return time.Date(2026, 12, 11, 22, 40, 0, 0, time.UTC)
+	})
+
+	t.Run("receives_single_event", func(t *testing.T) {
+		ch := make(chan model.ProgressEvent, 1)
+		want := model.NewProgressEvent(model.ProgressStepStarted, clock)
+		want.StepID = "probe:node"
+		ch <- want
+
+		cmd := ListenProgress(context.Background(), ch)
+		msg := cmd()
+		got, ok := msg.(model.ProgressEvent)
+		if !ok {
+			t.Fatalf("expected model.ProgressEvent, got %T", msg)
+		}
+		if got.StepID != "probe:node" {
+			t.Fatalf("StepID = %q, want %q", got.StepID, "probe:node")
+		}
+	})
+
+	t.Run("closed_channel_returns_ProgressStreamClosedMsg", func(t *testing.T) {
+		ch := make(chan model.ProgressEvent)
+		close(ch)
+
+		cmd := ListenProgress(context.Background(), ch)
+		msg := cmd()
+		if _, ok := msg.(ProgressStreamClosedMsg); !ok {
+			t.Fatalf("expected ProgressStreamClosedMsg on closed channel, got %T", msg)
+		}
+	})
+
+	t.Run("ctx_cancel_unblocks_and_returns_ProgressStreamClosedMsg", func(t *testing.T) {
+		ch := make(chan model.ProgressEvent)
+		ctx, cancel := context.WithCancel(context.Background())
+
+		done := make(chan tea.Msg, 1)
+		go func() {
+			done <- ListenProgress(ctx, ch)()
+		}()
+
+		cancel()
+		msg := <-done
+		if _, ok := msg.(ProgressStreamClosedMsg); !ok {
+			t.Fatalf("expected ProgressStreamClosedMsg on ctx cancel, got %T", msg)
+		}
+	})
 }
 
 func TestLiveTUI_ImportBoundary(t *testing.T) {

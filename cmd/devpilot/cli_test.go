@@ -472,3 +472,117 @@ func TestRunCLI_ProbeFailureAndPanicNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestCoordinator_BoundedChannelCancellationAndPanic(t *testing.T) {
+	t.Run("cancel_unblocks_full_channel_and_exits_goroutine", func(t *testing.T) {
+		dir := t.TempDir()
+		var out, errBuf bytes.Buffer
+		ctx, cancel := context.WithCancel(context.Background())
+
+		probeStarted := make(chan struct{})
+		probes := healthyProbeFuncs()
+		probes.Node = func(pctx context.Context, execer probe.Execer) (probe.NodeResult, error) {
+			close(probeStarted)
+			return probe.NodeResult{Found: true, Version: "20.11.0", Path: `~\bin\node`}, nil
+		}
+		deps := testDeps(&out, &errBuf, probes)
+
+		// Buffer capacity 3 fills across infer(start/finish) + probe:node(start),
+		// so probes.Node runs and closes probeStarted before probe:node(finish) blocks on full ch.
+		ch, done := startPreflightCoordinatorWithCapacity(ctx, dir, deps, 3, nil)
+		<-probeStarted
+		cancel()
+		<-done
+
+		for range ch {
+		}
+	})
+
+	t.Run("fake_probe_panic_emits_redacted_caution_and_closes_channel", func(t *testing.T) {
+		t.Setenv("USERPROFILE", `C:\Users\coorduser`)
+		t.Setenv("USERNAME", "coorduser")
+
+		dir := t.TempDir()
+		var out, errBuf bytes.Buffer
+		probes := healthyProbeFuncs()
+		probes.Git = func(ctx context.Context, execer probe.Execer) (probe.ToolResult, error) {
+			panic(`git boom at C:\Users\coorduser\repo Bearer coordSecret99`)
+		}
+		deps := testDeps(&out, &errBuf, probes)
+
+		ch, done := startPreflightCoordinator(context.Background(), dir, deps)
+		var events []model.ProgressEvent
+		for ev := range ch {
+			events = append(events, ev)
+		}
+		<-done
+
+		if len(events) < 3 {
+			t.Fatalf("expected multiple progress events plus ready report, got %d", len(events))
+		}
+		for _, ev := range events {
+			if strings.HasPrefix(ev.StepID, "probe:") && ev.Severity != "" {
+				t.Fatalf("probe step %q unexpectedly set premature Severity %q", ev.StepID, ev.Severity)
+			}
+			if strings.Contains(ev.Note, "coorduser") || strings.Contains(ev.Note, "coordSecret99") {
+				t.Fatalf("event note leaked sensitive data: %q", ev.Note)
+			}
+		}
+
+		lastStep := events[len(events)-2]
+		if lastStep.Severity != model.SeverityCaution {
+			t.Fatalf("expected final evaluation step SeverityCaution, got %+v", lastStep)
+		}
+
+		ready := events[len(events)-1]
+		if ready.Kind != model.ProgressReportReady || ready.Report == nil {
+			t.Fatalf("expected final ProgressReportReady with Report, got %+v", ready)
+		}
+		if ready.Report.Summary.Caution < 1 {
+			t.Fatalf("expected Caution finding from panicked probe, got summary %+v", ready.Report.Summary)
+		}
+		rawReport, _ := json.Marshal(ready.Report)
+		for _, leaked := range []string{"coorduser", "coordSecret99", "goroutine "} {
+			if strings.Contains(string(rawReport), leaked) {
+				t.Fatalf("ready report leaked %q: %s", leaked, rawReport)
+			}
+		}
+	})
+
+	t.Run("coordinator_panic_recover_synthesizes_caution_and_closes_channel", func(t *testing.T) {
+		t.Setenv("USERPROFILE", `C:\Users\coordpanic`)
+		t.Setenv("USERNAME", "coordpanic")
+
+		dir := t.TempDir()
+		var out, errBuf bytes.Buffer
+		deps := testDeps(&out, &errBuf, healthyProbeFuncs())
+
+		ch, done := startPreflightCoordinatorWithCapacity(context.Background(), dir, deps, defaultCoordinatorBufSize, func() {
+			panic(`boom at C:\Users\coordpanic\work token=panicTok99`)
+		})
+		var events []model.ProgressEvent
+		for ev := range ch {
+			events = append(events, ev)
+		}
+		<-done
+
+		if len(events) != 2 {
+			t.Fatalf("expected 2 events (Caution step + ProgressReportReady), got %d: %+v", len(events), events)
+		}
+		if events[0].Kind != model.ProgressStepFinished || events[0].Severity != model.SeverityCaution {
+			t.Fatalf("expected redacted Caution step, got %+v", events[0])
+		}
+		if events[1].Kind != model.ProgressReportReady || events[1].Report == nil {
+			t.Fatalf("expected ProgressReportReady with Report, got %+v", events[1])
+		}
+		if events[1].Report.Summary.Caution != 1 || events[1].Report.Summary.Total != 1 {
+			t.Fatalf("expected 1 Caution finding in panic report, got %+v", events[1].Report.Summary)
+		}
+		raw, _ := json.Marshal(events[1].Report)
+		for _, leaked := range []string{"coordpanic", "panicTok99", "goroutine "} {
+			if strings.Contains(string(raw), leaked) {
+				t.Fatalf("coordinator panic report leaked %q: %s", leaked, raw)
+			}
+		}
+	})
+}
