@@ -336,6 +336,47 @@ func TestLiveModel_UpdateDoesNotMutateEarlierCopy(t *testing.T) {
 	}
 }
 
+func TestLiveModel_StreamClosedDoesNotMutateEarlierCopy(t *testing.T) {
+	_, clock := testFakeClock(time.Date(2026, 12, 11, 19, 30, 0, 0, time.UTC))
+	m := NewModel(RenderOptions{NoColor: true, ASCIIOnly: true, Clock: clock})
+
+	evStart := model.NewProgressEvent(model.ProgressStepStarted, clock)
+	evStart.StepID = "probe:node"
+	evStart.Label = "Checking Node.js"
+	m, _ = updateLiveModel(t, m, evStart)
+
+	snapshot := m
+
+	m, _ = updateLiveModel(t, m, ProgressStreamClosedMsg{})
+
+	if snapshot.done {
+		t.Fatal("snapshot.done mutated to true, want false")
+	}
+	if snapshot.streamClosed {
+		t.Fatal("snapshot.streamClosed mutated to true, want false")
+	}
+	if len(snapshot.steps) != 1 {
+		t.Fatalf("snapshot has %d steps, want 1", len(snapshot.steps))
+	}
+	for i, s := range snapshot.steps {
+		if s.Done {
+			t.Fatalf("snapshot.steps[%d].Done mutated to true, want false: %+v", i, s)
+		}
+	}
+
+	if !m.done {
+		t.Fatal("updated m.done = false, want true")
+	}
+	if len(m.steps) != 1 {
+		t.Fatalf("updated m has %d steps, want 1", len(m.steps))
+	}
+	for i, s := range m.steps {
+		if !s.Done {
+			t.Fatalf("updated m.steps[%d].Done = false, want true: %+v", i, s)
+		}
+	}
+}
+
 func TestLiveTUI_ImportBoundary(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "live.go", nil, parser.ImportsOnly)
