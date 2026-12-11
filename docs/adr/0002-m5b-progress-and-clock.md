@@ -23,7 +23,7 @@ M5a ships static findings rendering, terminal mode selection, and plain/JSON out
    - **M5a Status Note:** `ProgressEvent` and `ProgressKind` are defined in `internal/model/progress.go` (commit `0a4ee68`). The M5b live consumer lands with the coordinator and `listenProgress` steps.
 3. **Injected Clock (`model.Clock`):**
    - Define `type Clock func() time.Time` with nil-safe `func (c Clock) Now() time.Time` in `internal/model/progress.go`.
-   - Pass `Clock` via `cmd/devpilot` dependencies (`Report.Timestamp`, `ProgressEvent.Timestamp`) and `tui.Options` (`startedAt`, elapsed duration, and deterministic `spinner.TickMsg` test driving without `time.Sleep`). `report.RenderPlain` and `report.RenderJSON` signatures remain unchanged.
+   - Pass `Clock` via `cmd/devpilot` `Deps.Clock` (`Report.Timestamp`, `ProgressEvent.Timestamp`, and `tui.RenderOptions`) and `tui.RenderOptions.Clock` into `tui.RenderStatic` and `tui.NewModel` (`clock` and `startedAt` on `tui.Model`, elapsed duration via `m.clock.Now().Sub(m.startedAt)`, and deterministic `spinner.TickMsg` test driving without `time.Sleep`). `report.RenderPlain` and `report.RenderJSON` signatures remain unchanged.
    - Missing Clock injection in production code falls back to wall-clock time; contract and CLI tests must always inject an explicit Clock.
 
 ## Consequences
