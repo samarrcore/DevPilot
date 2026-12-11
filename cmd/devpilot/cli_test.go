@@ -706,3 +706,223 @@ func TestHeadlessProgram_PanicRecoveryCallsKillAndRedactsStderr(t *testing.T) {
 		t.Fatalf("expected redacted profile path in stderr summary, got: %q", errText)
 	}
 }
+
+func TestShouldRunLive_RoutingConditions(t *testing.T) {
+	emptyEnv := func(string) string { return "" }
+	envWith := func(k, v string) func(string) string {
+		return func(key string) string {
+			if key == k {
+				return v
+			}
+			return ""
+		}
+	}
+
+	cases := []struct {
+		name      string
+		jsonMode  bool
+		plainMode bool
+		isTTY     bool
+		getenv    func(string) string
+		want      bool
+	}{
+		{
+			name:   "interactive_tty_clean_env",
+			isTTY:  true,
+			getenv: emptyEnv,
+			want:   true,
+		},
+		{
+			name:   "interactive_tty_NO_COLOR_still_runs_live_without_color",
+			isTTY:  true,
+			getenv: envWith("NO_COLOR", "1"),
+			want:   true,
+		},
+		{
+			name:     "json_flag_disables_live",
+			jsonMode: true,
+			isTTY:    true,
+			getenv:   emptyEnv,
+			want:     false,
+		},
+		{
+			name:      "plain_flag_disables_live",
+			plainMode: true,
+			isTTY:     true,
+			getenv:    emptyEnv,
+			want:      false,
+		},
+		{
+			name:   "non_tty_stdout_disables_live",
+			isTTY:  false,
+			getenv: emptyEnv,
+			want:   false,
+		},
+		{
+			name:   "term_dumb_disables_live",
+			isTTY:  true,
+			getenv: envWith("TERM", "dumb"),
+			want:   false,
+		},
+		{
+			name:   "ci_env_disables_live",
+			isTTY:  true,
+			getenv: envWith("CI", "true"),
+			want:   false,
+		},
+		{
+			name:   "github_actions_disables_live",
+			isTTY:  true,
+			getenv: envWith("GITHUB_ACTIONS", "true"),
+			want:   false,
+		},
+		{
+			name:   "tf_build_disables_live",
+			isTTY:  true,
+			getenv: envWith("TF_BUILD", "True"),
+			want:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shouldRunLive(tc.jsonMode, tc.plainMode, tc.isTTY, tc.getenv)
+			if got != tc.want {
+				t.Fatalf("shouldRunLive(%v, %v, %v) = %v, want %v",
+					tc.jsonMode, tc.plainMode, tc.isTTY, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunCLI_LivePath_CompletionExitCodesAndPanic(t *testing.T) {
+	fixed := time.Date(2026, 12, 11, 23, 0, 0, 0, time.UTC)
+
+	t.Run("clear_exits_0_and_prints_static_report_after_Run", func(t *testing.T) {
+		dir := t.TempDir()
+		var errBuf bytes.Buffer
+		out := newSyncFirstWriteBuf()
+		var in bytes.Buffer
+
+		deps := testDeps(nil, &errBuf, healthyProbeFuncs())
+		deps.Clock = func() time.Time { return fixed }
+		deps.Stdout = out
+		deps.IsTTY = func() bool { return true }
+		deps.Getenv = func(k string) string {
+			if k == "NO_COLOR" {
+				return "1"
+			}
+			return ""
+		}
+		deps.RunLive = func(targetDir string, d Deps, noColor bool) int {
+			return runLivePreflightWithOptions(
+				targetDir,
+				d,
+				noColor,
+				tea.WithInput(&in),
+				tea.WithWindowSize(80, 24),
+				tea.WithEnvironment([]string{"NO_COLOR=1", "TERM=xterm-256color"}),
+				tea.WithoutSignals(),
+			)
+		}
+
+		code := runCLI([]string{"preflight", "--dir", dir}, deps)
+		if code != 0 {
+			t.Fatalf("expected exit 0 on clear live scan, got %d (stderr: %s)", code, errBuf.String())
+		}
+		rendered := out.String()
+		if !strings.Contains(rendered, "DEVPILOT PREFLIGHT // PILOT") || !strings.Contains(rendered, "FLIGHT READY") {
+			t.Fatalf("expected post-Run static report on stdout, got:\n%s", rendered)
+		}
+	})
+
+	t.Run("grounded_exits_1_and_prints_static_report_after_Run", func(t *testing.T) {
+		dir := t.TempDir()
+		var errBuf bytes.Buffer
+		out := newSyncFirstWriteBuf()
+		var in bytes.Buffer
+
+		probes := healthyProbeFuncs()
+		probes.Node = func(ctx context.Context, execer probe.Execer) (probe.NodeResult, error) {
+			return probe.NodeResult{Found: false}, nil
+		}
+		deps := testDeps(nil, &errBuf, probes)
+		deps.Clock = func() time.Time { return fixed }
+		deps.Stdout = out
+		deps.IsTTY = func() bool { return true }
+		deps.Getenv = func(k string) string {
+			if k == "NO_COLOR" {
+				return "1"
+			}
+			return ""
+		}
+		deps.RunLive = func(targetDir string, d Deps, noColor bool) int {
+			return runLivePreflightWithOptions(
+				targetDir,
+				d,
+				noColor,
+				tea.WithInput(&in),
+				tea.WithWindowSize(80, 24),
+				tea.WithEnvironment([]string{"NO_COLOR=1", "TERM=xterm-256color"}),
+				tea.WithoutSignals(),
+			)
+		}
+
+		code := runCLI([]string{"preflight", "--dir", dir}, deps)
+		if code != 1 {
+			t.Fatalf("expected exit 1 on grounded live scan, got %d (stderr: %s)", code, errBuf.String())
+		}
+		rendered := out.String()
+		if !strings.Contains(rendered, "GROUNDED") {
+			t.Fatalf("expected GROUNDED status in post-Run static report, got:\n%s", rendered)
+		}
+	})
+
+	t.Run("live_panic_exits_1_and_restores_terminal", func(t *testing.T) {
+		var errBuf bytes.Buffer
+		out := newSyncFirstWriteBuf()
+		var in bytes.Buffer
+
+		deps := testDeps(nil, &errBuf, healthyProbeFuncs())
+		deps.Clock = func() time.Time { return fixed }
+		deps.Stdout = out
+		deps.IsTTY = func() bool { return true }
+		deps.RunLive = func(targetDir string, d Deps, noColor bool) int {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ch := make(chan model.ProgressEvent, 1)
+			base := tui.NewLiveModel(ctx, ch, cancel, tui.RenderOptions{NoColor: true, Clock: d.Clock})
+			p := tea.NewProgram(
+				testPanicModel{Model: base},
+				tea.WithContext(ctx),
+				tea.WithInput(&in),
+				tea.WithOutput(d.Stdout),
+				tea.WithWindowSize(80, 24),
+				tea.WithEnvironment([]string{"NO_COLOR=1", "TERM=xterm-256color"}),
+				tea.WithoutCatchPanics(),
+				tea.WithoutSignals(),
+			)
+			go func() {
+				<-out.written
+				p.Send(testPanicMsg{payload: "live cli panic"})
+			}()
+			_, _, recovered := runProgramWithPanicRecovery(p, cancel, d.Stderr)
+			if recovered {
+				return 1
+			}
+			return 0
+		}
+
+		dir := t.TempDir()
+		code := runCLI([]string{"preflight", "--dir", dir}, deps)
+		if code != 1 {
+			t.Fatalf("expected exit 1 on live panic, got %d", code)
+		}
+		if !strings.Contains(out.String(), "\x1b[?25h") {
+			t.Fatalf("expected cursor-show sequence on stdout after panic Kill(), got %q", out.String())
+		}
+		if !strings.Contains(errBuf.String(), "Pilot encountered an internal UI error") || strings.Contains(errBuf.String(), "goroutine") {
+			t.Fatalf("unexpected stderr output: %q", errBuf.String())
+		}
+	})
+}

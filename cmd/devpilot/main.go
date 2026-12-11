@@ -35,6 +35,7 @@ type Deps struct {
 	Execer    probe.Execer
 	Probes    ProbeFuncs
 	RenderTUI func(w io.Writer, r *model.Report, noColor bool) error
+	RunLive   func(targetDir string, deps Deps, noColor bool) int
 }
 
 func (d Deps) withDefaults() Deps {
@@ -74,6 +75,7 @@ func defaultDeps() Deps {
 		RenderTUI: func(w io.Writer, r *model.Report, noColor bool) error {
 			return tui.RenderStatic(w, r, tui.RenderOptions{NoColor: noColor})
 		},
+		RunLive: runLivePreflight,
 	}.withDefaults()
 }
 
@@ -164,7 +166,25 @@ func formatFlagParseError(err error) string {
 }
 
 func isCIEnv(getenv func(string) string) bool {
+	if getenv == nil {
+		return false
+	}
 	return getenv("CI") != "" || getenv("GITHUB_ACTIONS") != "" || getenv("TF_BUILD") != ""
+}
+
+// shouldRunLive returns true only when stdout is an interactive TTY and --json,
+// --plain, CI environment variables, and TERM=dumb are all false.
+func shouldRunLive(jsonMode, plainMode, isTTY bool, getenv func(string) string) bool {
+	if !isTTY || jsonMode || plainMode {
+		return false
+	}
+	if isCIEnv(getenv) {
+		return false
+	}
+	if getenv != nil && getenv("TERM") == "dumb" {
+		return false
+	}
+	return true
 }
 
 func runPreflight(args []string, deps Deps) int {
@@ -205,6 +225,11 @@ func runPreflight(args []string, deps Deps) int {
 	conflictJSONPlain := *jsonFlag && *plainFlag
 	if conflictJSONPlain {
 		writeStderrLine(deps.Stderr, "Notice: --json and --plain cannot be used together; emitting JSON and exiting with code 2.")
+	}
+
+	if shouldRunLive(*jsonFlag, *plainFlag, deps.IsTTY(), deps.Getenv) && deps.RunLive != nil {
+		noColor := deps.Getenv("NO_COLOR") != ""
+		return deps.RunLive(targetDir, deps, noColor)
 	}
 
 	// Run preflight scan (infer, probes, rules) and assemble sanitized report
@@ -343,6 +368,65 @@ func runProgramWithPanicRecovery(
 	}()
 	finalModel, runErr = p.Run()
 	return finalModel, runErr, false
+}
+
+func runLivePreflight(targetDir string, deps Deps, noColor bool) int {
+	return runLivePreflightWithOptions(targetDir, deps, noColor)
+}
+
+func runLivePreflightWithOptions(targetDir string, deps Deps, noColor bool, extraOpts ...tea.ProgramOption) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ch, done := startPreflightCoordinator(ctx, targetDir, deps)
+	m := tui.NewLiveModel(ctx, ch, cancel, tui.RenderOptions{
+		NoColor: noColor,
+		Clock:   deps.Clock,
+	})
+
+	opts := []tea.ProgramOption{
+		tea.WithContext(ctx),
+		tea.WithOutput(deps.Stdout),
+		tea.WithoutCatchPanics(),
+	}
+	opts = append(opts, extraOpts...)
+
+	p := tea.NewProgram(m, opts...)
+	finalModel, runErr, recovered := runProgramWithPanicRecovery(p, cancel, deps.Stderr)
+	cancel()
+	<-done
+
+	if recovered {
+		return 1
+	}
+	if runErr != nil && !errors.Is(runErr, tea.ErrProgramKilled) {
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Error running live preflight UI: %v", runErr))
+		return 1
+	}
+
+	lm, ok := finalModel.(tui.Model)
+	if !ok || lm.Quitting() {
+		return 0
+	}
+
+	rep := lm.Report()
+	if rep == nil {
+		writeStderrLine(deps.Stderr, "Preflight ended before a report was produced.")
+		return 1
+	}
+
+	if err := tui.RenderStatic(deps.Stdout, rep, tui.RenderOptions{
+		NoColor: noColor,
+		Clock:   deps.Clock,
+	}); err != nil {
+		writeStderrLine(deps.Stderr, fmt.Sprintf("Error rendering report: %v", err))
+		return 2
+	}
+
+	if rep.Summary.Grounded > 0 {
+		return 1
+	}
+	return 0
 }
 
 func runPreflightScan(ctx context.Context, targetDir string, deps Deps, emit func(model.ProgressEvent)) *model.Report {
