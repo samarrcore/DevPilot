@@ -8,10 +8,12 @@ This file tracks daily achievements and upcoming work so every new session begin
 ---
 
 ## Current Snapshot
-- **Active Milestone:** M5b (In progress — `ProgressEvent` and headless `tui.Model` landed; next: `listenProgress` and live coordinator wiring)
+- **Active Milestone:** M5b (In progress — `ProgressEvent`, headless `tui.Model` `Update`/`View`, copy-on-write fix `abdd6f9`, and stream-close isolation test `0ae603e` landed; ADR 0002/0003 reconciled in `62dc0d6`–`89b9600`; next: Phase 2 security checks, `listenProgress`, and live coordinator wiring)
 - **M5a Tags on Origin:** `m5a-candidate` (975fa9e) was pushed to origin in error. It is superseded by `m5a-verified` (16d3327, peeled d953903). Both remain on origin. Do not delete or move either.
-- **Latest HEAD:** `0ae603e`
+- **M5b Baseline:** `0ae603e` (matching `origin/main` before gap-closure docs)
 - **Process Rules:**
+  - Verify every "applied" edit with `git show <hash>` before accepting it.
+  - Agent reports must cite file and line from the committed file, with the commit hash.
   - Tags are created at milestone close, after the user's manual results, and pushed only then. Check `git ls-remote --tags origin` before any tag action.
 - **Environment & Concurrency Notes:**
   - Race toolchain: MSYS2 UCRT64 gcc at C:\msys64\ucrt64\bin\gcc.exe; CGO_ENABLED=1 required for go test -race.
@@ -53,7 +55,8 @@ This file tracks daily achievements and upcoming work so every new session begin
 - Finalized ADR 0002 panic recovery (`tea.WithoutCatchPanics()` + `cmd/devpilot` `defer recover()` -> `p.Kill()`) and explicit `Clock` test injection rule (`9582185`, `9915c60`).
 - Aligned `docs/milestones/M5b-plan.md` with ADR 0002 (`5602dbc`).
 - Implemented `ProgressKind`, `ProgressEvent`, and `NewProgressEvent` in `internal/model/progress.go` with unit tests (`0a4ee68`).
-- Implemented headless `tui.Model` (`Init`, `Update`, `View`) in `internal/tui/live.go` with unit tests (`TestLive*` + `TestLiveTUI_ImportBoundary`, `49b3d35`), green under `go vet ./...`, `go test -count=1 ./...`, and `CGO_ENABLED=1 go test -race -count=1 ./internal/tui/...`.
+- Implemented headless `tui.Model` (`Init`, `Update`, `View`) in `internal/tui/live.go` with unit tests (`TestLive*` + `TestLiveTUI_ImportBoundary`, `49b3d35`), strengthened view redaction & `StepID` redaction (`2441de0`), copy-on-write fix (`abdd6f9`), and stream-close snapshot isolation test (`0ae603e`).
+- Reconciled ADR 0002 & ADR 0003 with current code (`62dc0d6`, `89bc362`, `fa1dc2e`, `89b9600`).
 - Race toolchain: MSYS2 UCRT64 gcc at C:\msys64\ucrt64\bin\gcc.exe; CGO_ENABLED=1 required for go test -race.
 - Race rule: every concurrency step ships with a race-clean test run at -count=20 before acceptance.
 
