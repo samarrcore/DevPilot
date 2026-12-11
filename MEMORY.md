@@ -8,9 +8,12 @@ This file tracks daily achievements and upcoming work so every new session begin
 ---
 
 ## Current Snapshot
-- **Active Milestone:** M5b (Planning complete; awaiting approval to build)
+- **Active Milestone:** M5b (In progress — `ProgressEvent` and headless `tui.Model` landed; next: `listenProgress` and live coordinator wiring)
 - **Verified Baseline Tag:** `m5a-verified` (commit `d953903`)
-- **Pending Local Review (uncommitted):** `docs/adr/0002-m5b-progress-and-clock.md` (proposed `tea.WithoutCatchPanics()` + `p.Kill()` recovery, model redaction invariant, alt-screen post-run stdout print)
+- **Latest HEAD:** `49b3d35` (`main` ahead of `origin/main` by 6 commits before this entry)
+- **Environment & Concurrency Notes:**
+  - Race toolchain: MSYS2 UCRT64 gcc at C:\msys64\ucrt64\bin\gcc.exe; CGO_ENABLED=1 required for go test -race.
+  - Race rule: every concurrency step ships with a race-clean test run at -count=20 before acceptance.
 
 ---
 
@@ -39,3 +42,22 @@ This file tracks daily achievements and upcoming work so every new session begin
 3. **Milestone 6:** Expand `testdata/corpus/` to ~30 rules with expected diagnoses, precision/recall harness, and `Found=false` timeout -> `Caution` carryover.
 4. **Milestone 7:** Packaging, cross-compiled release build, Windows install script.
 5. **v0.2 / v1.0 (Later):** `diagnose`, `fix --dry-run` (diff/approval/rollback), `capture`, `verify`, `crew`.
+
+---
+
+### 2026-12-11
+#### Achieved
+- Verified `Program.Kill()` unwind safety in `bubbletea/v2@v2.3.0` (`tea.go`), cleaned root scratch files, and ignored `.gradle/` (`a504d8a`).
+- Finalized ADR 0002 panic recovery (`tea.WithoutCatchPanics()` + `cmd/devpilot` `defer recover()` -> `p.Kill()`) and explicit `Clock` test injection rule (`9582185`, `9915c60`).
+- Aligned `docs/milestones/M5b-plan.md` with ADR 0002 (`5602dbc`).
+- Implemented `ProgressKind`, `ProgressEvent`, and `NewProgressEvent` in `internal/model/progress.go` with unit tests (`0a4ee68`).
+- Implemented headless `tui.Model` (`Init`, `Update`, `View`) in `internal/tui/live.go` with unit tests (`TestLive*` + `TestLiveTUI_ImportBoundary`, `49b3d35`), green under `go vet ./...`, `go test -count=1 ./...`, and `CGO_ENABLED=1 go test -race -count=1 ./internal/tui/...`.
+- Race toolchain: MSYS2 UCRT64 gcc at C:\msys64\ucrt64\bin\gcc.exe; CGO_ENABLED=1 required for go test -race.
+- Race rule: every concurrency step ships with a race-clean test run at -count=20 before acceptance.
+
+#### Planned / Left to Do
+1. **M5b Concurrency Steps (`listenProgress`, `cmd/devpilot` coordinator + live `tea.Program` wrapper):**
+   - Implement `listenProgress` `tea.Cmd` (`internal/tui/`), bounded `<-chan model.ProgressEvent` coordinator, `tea.WithoutCatchPanics()` + `p.Kill()` panic recovery, and post-`Run()` `RenderStatic` stdout output (`cmd/devpilot/main.go`).
+   - Ship each concurrency step with cancellation tests (`ctx` cancel & `q`/`ctrl+c`) verified via `CGO_ENABLED=1 go test -race -count=1` and `-count=20`.
+2. **M5b Manual Verification (Criterion 7):** `q`, `ctrl+c`, forced panic (~1s prompt return + typing echo), and full scan in Windows Terminal & `conhost.exe`.
+3. **Milestone 6, Milestone 7, v0.2/v1.0** as listed above.
