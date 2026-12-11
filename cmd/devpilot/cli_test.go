@@ -8,11 +8,15 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"devpilot/internal/model"
 	"devpilot/internal/probe"
+	"devpilot/internal/tui"
 )
 
 type stubExecer struct{}
@@ -585,4 +589,120 @@ func TestCoordinator_BoundedChannelCancellationAndPanic(t *testing.T) {
 			}
 		}
 	})
+}
+
+type testPanicMsg struct {
+	payload string
+}
+
+type testPanicModel struct {
+	tui.Model
+}
+
+func (m testPanicModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if pm, ok := msg.(testPanicMsg); ok {
+		panic(pm.payload)
+	}
+	next, cmd := m.Model.Update(msg)
+	return testPanicModel{Model: next.(tui.Model)}, cmd
+}
+
+type syncFirstWriteBuf struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	once    sync.Once
+	written chan struct{}
+}
+
+func newSyncFirstWriteBuf() *syncFirstWriteBuf {
+	return &syncFirstWriteBuf{written: make(chan struct{})}
+}
+
+func (s *syncFirstWriteBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	n, err := s.buf.Write(p)
+	s.mu.Unlock()
+	if n > 0 {
+		s.once.Do(func() { close(s.written) })
+	}
+	return n, err
+}
+
+func (s *syncFirstWriteBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestHeadlessProgram_PanicRecoveryCallsKillAndRedactsStderr(t *testing.T) {
+	t.Setenv("USERPROFILE", `C:\Users\panicdev`)
+	t.Setenv("USERNAME", "panicdev")
+
+	clock := model.Clock(func() time.Time {
+		return time.Date(2026, 12, 11, 22, 50, 0, 0, time.UTC)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan model.ProgressEvent, 4)
+	ev := model.NewProgressEvent(model.ProgressStepStarted, clock)
+	ev.StepID = "probe:node"
+	ev.Label = "Checking Node.js"
+	ch <- ev
+
+	base := tui.NewLiveModel(ctx, ch, cancel, tui.RenderOptions{
+		NoColor:   true,
+		ASCIIOnly: true,
+		Clock:     clock,
+	})
+
+	var in, errBuf bytes.Buffer
+	out := newSyncFirstWriteBuf()
+	p := tea.NewProgram(
+		testPanicModel{Model: base},
+		tea.WithContext(ctx),
+		tea.WithInput(&in),
+		tea.WithOutput(out),
+		tea.WithWindowSize(80, 24),
+		tea.WithEnvironment([]string{"NO_COLOR=1", "TERM=xterm-256color"}),
+		tea.WithoutCatchPanics(),
+		tea.WithoutSignals(),
+	)
+
+	go func() {
+		<-out.written
+		p.Send(testPanicMsg{payload: `boom at C:\Users\panicdev\app Bearer panicSecretTok99`})
+	}()
+
+	_, _, recovered := runProgramWithPanicRecovery(p, cancel, &errBuf)
+	if !recovered {
+		t.Fatal("expected runProgramWithPanicRecovery to catch Update panic and set recovered=true")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("expected panic recovery to cancel coordinator context")
+	}
+
+	rendered := out.String()
+	if !strings.Contains(rendered, "\x1b[?1049h") {
+		t.Fatalf("expected alt-screen enter sequence in output:\n%q", rendered)
+	}
+	if !strings.Contains(rendered, "\x1b[?1049l") {
+		t.Fatalf("expected alt-screen exit sequence after p.Kill():\n%q", rendered)
+	}
+	if !strings.Contains(rendered, "\x1b[?25h") {
+		t.Fatalf("expected cursor-show sequence (\\x1b[?25h) after p.Kill():\n%q", rendered)
+	}
+
+	errText := strings.TrimSpace(errBuf.String())
+	if errText == "" || strings.Contains(errText, "\n") {
+		t.Fatalf("expected exactly one redacted line on stderr, got: %q", errBuf.String())
+	}
+	for _, forbidden := range []string{"goroutine", "panicdev", "panicSecretTok99"} {
+		if strings.Contains(errText, forbidden) {
+			t.Fatalf("stderr leaked %q: %q", forbidden, errText)
+		}
+	}
+	if !strings.Contains(errText, "~") {
+		t.Fatalf("expected redacted profile path in stderr summary, got: %q", errText)
+	}
 }

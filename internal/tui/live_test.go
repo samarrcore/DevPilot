@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"go/parser"
 	"go/token"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -426,6 +428,94 @@ func TestListenProgress_ReceivesEventCancelAndClosedChannel(t *testing.T) {
 			t.Fatalf("expected ProgressStreamClosedMsg on ctx cancel, got %T", msg)
 		}
 	})
+}
+
+type syncRenderBuffer struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	once    sync.Once
+	written chan struct{}
+}
+
+func newSyncRenderBuffer() *syncRenderBuffer {
+	return &syncRenderBuffer{written: make(chan struct{})}
+}
+
+func (s *syncRenderBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	n, err := s.buf.Write(p)
+	s.mu.Unlock()
+	if n > 0 {
+		s.once.Do(func() { close(s.written) })
+	}
+	return n, err
+}
+
+func (s *syncRenderBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestHeadlessProgram_AltScreenAndNoColor(t *testing.T) {
+	clock := model.Clock(func() time.Time {
+		return time.Date(2026, 12, 11, 22, 45, 0, 0, time.UTC)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan model.ProgressEvent, 4)
+	ev := model.NewProgressEvent(model.ProgressStepStarted, clock)
+	ev.StepID = "probe:node"
+	ev.Label = "Checking Node.js"
+	ch <- ev
+
+	m := NewLiveModel(ctx, ch, cancel, RenderOptions{
+		NoColor:   true,
+		ASCIIOnly: true,
+		Clock:     clock,
+	})
+
+	var in bytes.Buffer
+	out := newSyncRenderBuffer()
+	p := tea.NewProgram(
+		m,
+		tea.WithContext(ctx),
+		tea.WithInput(&in),
+		tea.WithOutput(out),
+		tea.WithWindowSize(80, 24),
+		tea.WithEnvironment([]string{"NO_COLOR=1", "TERM=xterm-256color"}),
+		tea.WithoutSignals(),
+	)
+
+	go func() {
+		<-out.written
+		p.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	}()
+
+	finalModel, err := p.Run()
+	if err != nil && !strings.Contains(err.Error(), "program was killed") {
+		t.Fatalf("unexpected Run() error: %v", err)
+	}
+
+	lm, ok := finalModel.(Model)
+	if !ok {
+		t.Fatalf("expected final Model, got %T", finalModel)
+	}
+	if !lm.Quitting() {
+		t.Fatal("expected Quitting() = true after sending q")
+	}
+
+	rendered := out.String()
+	if !strings.Contains(rendered, "\x1b[?1049h") {
+		t.Fatalf("expected alt-screen enter sequence (\\x1b[?1049h) in output:\n%q", rendered)
+	}
+	if !strings.Contains(rendered, "\x1b[?1049l") {
+		t.Fatalf("expected alt-screen exit sequence (\\x1b[?1049l) in output:\n%q", rendered)
+	}
+	if err := security.ValidateNoColorOutput(rendered); err != nil {
+		t.Fatalf("headless NoColor output contained forbidden color SGR: %v\n%q", err, rendered)
+	}
 }
 
 func TestLiveTUI_ImportBoundary(t *testing.T) {

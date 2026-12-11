@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"devpilot/internal/infer"
 	"devpilot/internal/model"
 	"devpilot/internal/probe"
@@ -316,6 +318,31 @@ func startPreflightCoordinatorWithCapacity(
 	}()
 
 	return ch, done
+}
+
+// runProgramWithPanicRecovery runs p under tea.WithoutCatchPanics() semantics.
+// When Update/Init/View panics, Run() bypasses p.shutdown(), so this wrapper
+// cancels the coordinator context, calls p.Kill() to stop the renderer and
+// restore the terminal, and emits a single redacted summary line to stderr.
+func runProgramWithPanicRecovery(
+	p *tea.Program,
+	cancel context.CancelFunc,
+	stderr io.Writer,
+) (finalModel tea.Model, runErr error, recovered bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if cancel != nil {
+				cancel()
+			}
+			if p != nil {
+				p.Kill()
+			}
+			writeStderrLine(stderr, fmt.Sprintf("Pilot encountered an internal UI error: %v", r))
+			recovered = true
+		}
+	}()
+	finalModel, runErr = p.Run()
+	return finalModel, runErr, false
 }
 
 func runPreflightScan(ctx context.Context, targetDir string, deps Deps, emit func(model.ProgressEvent)) *model.Report {
