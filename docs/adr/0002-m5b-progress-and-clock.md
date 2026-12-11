@@ -24,6 +24,7 @@ M5a ships static findings rendering, terminal mode selection, and plain/JSON out
 3. **Injected Clock (`model.Clock`):**
    - Define `type Clock func() time.Time` with nil-safe `func (c Clock) Now() time.Time` in `internal/model/progress.go`.
    - Pass `Clock` via `cmd/devpilot` dependencies (`Report.Timestamp`, `ProgressEvent.Timestamp`) and `tui.Options` (`startedAt`, elapsed duration, and deterministic `spinner.TickMsg` test driving without `time.Sleep`). `report.RenderPlain` and `report.RenderJSON` signatures remain unchanged.
+   - Missing Clock injection in production code falls back to wall-clock time; contract and CLI tests must always inject an explicit Clock.
 
 ## Consequences
 - **Positive:** Real-time visibility into which probe is stalling against the 3-second timeout; strict package isolation (`tui` -> `model`, `security` only); deterministic headless tests for both `Update(ProgressEvent)` and channel closure (`!ok` -> closed-stream handling); zero goroutine leaks on `q`/`ctrl+c` via `select { case ch <- ev: case <-ctx.Done(): return }`.
