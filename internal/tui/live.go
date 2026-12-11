@@ -78,10 +78,12 @@ func (m Model) Init() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case model.ProgressEvent:
+		m.cloneChecklist()
 		m.handleProgressEvent(msg)
 		return m, nil
 
 	case ProgressStreamClosedMsg:
+		m.cloneChecklist()
 		m.streamClosed = true
 		m.done = true
 		for i := range m.steps {
@@ -110,6 +112,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		return m, nil
 	}
+}
+
+func (m *Model) cloneChecklist() {
+	if len(m.steps) > 0 {
+		cloned := make([]LiveStep, len(m.steps))
+		copy(cloned, m.steps)
+		m.steps = cloned
+	} else {
+		m.steps = nil
+	}
+	clonedIdx := make(map[string]int, len(m.stepIdx))
+	for k, v := range m.stepIdx {
+		clonedIdx[k] = v
+	}
+	m.stepIdx = clonedIdx
 }
 
 func (m *Model) handleProgressEvent(ev model.ProgressEvent) {

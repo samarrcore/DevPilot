@@ -299,6 +299,43 @@ func TestLiveModel_RedactsStepIDAndPreservesChecklistKey(t *testing.T) {
 	}
 }
 
+func TestLiveModel_UpdateDoesNotMutateEarlierCopy(t *testing.T) {
+	now, clock := testFakeClock(time.Date(2026, 12, 11, 19, 30, 0, 0, time.UTC))
+	m := NewModel(RenderOptions{NoColor: true, ASCIIOnly: true, Clock: clock})
+
+	evNodeStart := model.NewProgressEvent(model.ProgressStepStarted, clock)
+	evNodeStart.StepID = "probe:node"
+	evNodeStart.Label = "Checking Node.js"
+	m, _ = updateLiveModel(t, m, evNodeStart)
+
+	snapshot := m
+
+	*now = now.Add(50 * time.Millisecond)
+	evNodeFinish := model.NewProgressEvent(model.ProgressStepFinished, clock)
+	evNodeFinish.StepID = "probe:node"
+	evNodeFinish.Label = "Checked Node.js"
+	m, _ = updateLiveModel(t, m, evNodeFinish)
+
+	evJavaStart := model.NewProgressEvent(model.ProgressStepStarted, clock)
+	evJavaStart.StepID = "probe:java"
+	evJavaStart.Label = "Checking Java"
+	m, _ = updateLiveModel(t, m, evJavaStart)
+
+	snapSteps := snapshot.Steps()
+	if len(snapSteps) != 1 {
+		t.Fatalf("snapshot has %d steps, want 1", len(snapSteps))
+	}
+	if snapSteps[0].Done {
+		t.Fatalf("snapshot step Done mutated to true, want false: %+v", snapSteps[0])
+	}
+	if _, exists := snapshot.stepIdx["probe:java"]; exists {
+		t.Fatalf("snapshot stepIdx unexpectedly mutated to contain %q: %v", "probe:java", snapshot.stepIdx)
+	}
+	if len(m.Steps()) != 2 || !m.Steps()[0].Done {
+		t.Fatalf("updated model should have 2 steps with probe:node Done, got %+v", m.Steps())
+	}
+}
+
 func TestLiveTUI_ImportBoundary(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "live.go", nil, parser.ImportsOnly)
