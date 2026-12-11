@@ -9,8 +9,10 @@ This file tracks daily achievements and upcoming work so every new session begin
 
 ## Current Snapshot
 - **Active Milestone:** M5b (In progress — `ProgressEvent` and headless `tui.Model` landed; next: `listenProgress` and live coordinator wiring)
-- **Verified Baseline Tag:** `m5a-verified` (commit `d953903`)
-- **Latest HEAD:** `49b3d35` (`main` ahead of `origin/main` by 6 commits before this entry)
+- **M5a Tags on Origin:** `m5a-candidate` (975fa9e) was pushed to origin in error. It is superseded by `m5a-verified` (16d3327, peeled d953903). Both remain on origin. Do not delete or move either.
+- **Latest HEAD:** `0ae603e`
+- **Process Rules:**
+  - Tags are created at milestone close, after the user's manual results, and pushed only then. Check `git ls-remote --tags origin` before any tag action.
 - **Environment & Concurrency Notes:**
   - Race toolchain: MSYS2 UCRT64 gcc at C:\msys64\ucrt64\bin\gcc.exe; CGO_ENABLED=1 required for go test -race.
   - Race rule: every concurrency step ships with a race-clean test run at -count=20 before acceptance.
