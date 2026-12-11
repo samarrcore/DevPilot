@@ -67,6 +67,8 @@ func NewModel(opts RenderOptions) Model {
 }
 
 // Init returns the initial spinner tick command.
+// spinner.Tick reads the wall clock; this is production-only, and frame stepping
+// ignores TickMsg.Time, so headless tests inject TickMsg directly and are unaffected.
 func (m Model) Init() tea.Cmd {
 	return m.spinner.Tick
 }
@@ -111,7 +113,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleProgressEvent(ev model.ProgressEvent) {
-	id := security.StripControlSequences(ev.StepID)
+	id := security.RedactString(security.StripControlSequences(ev.StepID))
 	label := security.RedactString(ev.Label)
 	note := security.RedactString(ev.Note)
 	ts := ev.Timestamp

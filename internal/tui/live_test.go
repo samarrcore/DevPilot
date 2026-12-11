@@ -224,7 +224,17 @@ func TestLiveModel_ViewRedactsFakeUsernameEnvValueAndControls(t *testing.T) {
 	ev := model.NewProgressEvent(model.ProgressStepStarted, clock)
 	ev.StepID = "probe:node\x1b[31m"
 	ev.Label = `Checking C:\Users\fakeuser99\bin\node.exe`
-	ev.Note = `api_key=envSecretValue999` + "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07"
+	ev.Note = `api_key=envSecretValue999 ` + "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07"
+
+	if !strings.Contains(ev.Label, "fakeuser99") {
+		t.Fatalf("precondition failed: ev.Label missing raw fakeuser99: %q", ev.Label)
+	}
+	if !strings.Contains(ev.Note, "envSecretValue999") || !strings.Contains(ev.Note, "https://evil.example") {
+		t.Fatalf("precondition failed: ev.Note missing raw secret/URL: %q", ev.Note)
+	}
+	if !strings.Contains(ev.StepID, "\x1b[31m") {
+		t.Fatalf("precondition failed: ev.StepID missing raw control sequence: %q", ev.StepID)
+	}
 
 	m, _ = updateLiveModel(t, m, ev)
 	view := m.View()
@@ -243,6 +253,49 @@ func TestLiveModel_ViewRedactsFakeUsernameEnvValueAndControls(t *testing.T) {
 	}
 	if !strings.Contains(view.Content, "~") {
 		t.Fatalf("expected redacted path in View output, got:\n%s", view.Content)
+	}
+	for _, kept := range []string{"Checking", "click"} {
+		if !strings.Contains(view.Content, kept) {
+			t.Fatalf("expected non-secret text %q to survive in View output:\n%s", kept, view.Content)
+		}
+	}
+}
+
+func TestLiveModel_RedactsStepIDAndPreservesChecklistKey(t *testing.T) {
+	t.Setenv("USERPROFILE", `C:\Users\fakeuser99`)
+	t.Setenv("USERNAME", "fakeuser99")
+
+	now, clock := testFakeClock(time.Date(2026, 12, 11, 19, 30, 0, 0, time.UTC))
+	m := NewModel(RenderOptions{NoColor: true, ASCIIOnly: true, Clock: clock})
+
+	rawStepID := `probe:C:\Users\fakeuser99\node`
+	if !strings.Contains(rawStepID, `C:\Users\fakeuser99`) {
+		t.Fatalf("precondition failed: rawStepID %q missing user profile path", rawStepID)
+	}
+
+	evStart := model.NewProgressEvent(model.ProgressStepStarted, clock)
+	evStart.StepID = rawStepID
+	evStart.Label = "Checking Node.js"
+	m, _ = updateLiveModel(t, m, evStart)
+
+	*now = now.Add(50 * time.Millisecond)
+	evFinish := model.NewProgressEvent(model.ProgressStepFinished, clock)
+	evFinish.StepID = rawStepID
+	evFinish.Label = "Checked Node.js"
+	m, _ = updateLiveModel(t, m, evFinish)
+
+	steps := m.Steps()
+	if len(steps) != 1 {
+		t.Fatalf("expected same raw StepID across two events to map to 1 step, got %d: %+v", len(steps), steps)
+	}
+	if strings.Contains(steps[0].ID, "fakeuser99") {
+		t.Fatalf("stored StepID leaked fakeuser99: %q", steps[0].ID)
+	}
+	if !steps[0].Done || steps[0].Label != "Checked Node.js" {
+		t.Fatalf("expected finished upserted step, got %+v", steps[0])
+	}
+	if steps[0].Severity != "" {
+		t.Fatalf("expected empty Severity on probe:* step, got %q", steps[0].Severity)
 	}
 }
 
