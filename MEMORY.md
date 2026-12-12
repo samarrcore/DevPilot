@@ -8,7 +8,7 @@ This file tracks daily achievements and upcoming work so every new session begin
 ---
 
 ## Current Snapshot
-- **Active Milestone:** M5b complete (automated gates green + manual Windows Terminal / `conhost.exe` verified at `09bee9f`; ready for M6 planning next session; `m5b-verified` tag not yet created)
+- **Active Milestone:** M5b complete — `m5b-verified` (tag object `ed3cd06`, peeled `d4d7c63`) created and pushed to origin. Code identical to the manually tested build; `09bee9f..d4d7c63` changed only MEMORY.md.
 - **M5a Tags on Origin:** `m5a-candidate` (975fa9e) was pushed to origin in error. It is superseded by `m5a-verified` (16d3327, peeled d953903). Both remain on origin. Do not delete or move either.
 - **M5b Baseline:** `09bee9f` (pushed to `origin/main` with this `MEMORY.md` update)
 - **Process Rules:**
