@@ -7,7 +7,7 @@
 ---
 
 ## Context
-`docs/milestones/M6.md` specifies expanding `testdata/corpus/` and rule coverage to "about 30 rules". Today, `internal/rules/packs/` defines 8 declarative YAML rule IDs (`node.yaml`: 3; `android.yaml`: 5; `react_native.yaml`: 0 rule IDs, matrix entries only), alongside 7 `RULE-MATRIX-*` IDs in `engine.go` and 12 distinct non-pack `RULE-*` IDs in `tool_evaluators.go` (for `git`, `npm`, `java`, `windows_env`). We need a precise definition of "about 30 rules" and a concrete assignment for `react_native.yaml` and `testdata/corpus/`.
+`docs/milestones/M6.md` specifies expanding `testdata/corpus/` and rule coverage to "about 30 rules". Under the distinct `RULE-*` counting method (where an ID appearing in both a YAML pack and `tool_evaluators.go` is counted once, in the pack), the current baseline is **27** distinct `RULE-*` IDs: `node.yaml` (3), `android.yaml` (5), `react_native.yaml` (0 rule IDs, matrix entries only), `engine.go` (`7` `RULE-MATRIX-*` IDs), and `tool_evaluators.go` (`12` non-pack IDs: 2 Git, 2 npm, 5 Java, 3 Win; the 5 Android/ADB IDs in `tool_evaluators.go` duplicate `android.yaml` and are excluded). We need a precise definition of "about 30 rules" and a concrete assignment for `node.yaml`, `react_native.yaml`, and `testdata/corpus/`.
 
 ## Options
 - **Option A — 30 distinct evaluated `RULE-*` IDs across YAML packs + Go/matrix evaluators (with `react_native.yaml` gaining declarative rule IDs):** Count every unique active rule ID evaluated by `internal/rules/`, expand `node.yaml` and `react_native.yaml`, and calibrate against 10 corpus fixtures in `testdata/corpus/`.
@@ -17,12 +17,14 @@
 ## Decision
 **Choose Option A: Define "about 30 rules" as 30 distinct active `RULE-*` IDs across `internal/rules/packs/*.yaml` and `internal/rules/` evaluators, evaluated against 10 corpus fixtures in `testdata/corpus/`.**
 
-Exact rule-ID allocation (**30 distinct `RULE-*` IDs**):
-- `internal/rules/packs/node.yaml` (**4**): `RULE-NODE-MISSING`, `RULE-NODE-VERSION-MISMATCH`, `RULE-NODE-OK`, `RULE-NODE-PROBE-DEGRADED` (`timeout`/`exec_error`/`malformed_output` -> `Caution`).
-- `internal/rules/packs/android.yaml` (**5**): existing `RULE-ANDROID-SDK-MISSING`, `RULE-ANDROID-PLATFORM-TOOLS-MISSING`, `RULE-ANDROID-SDK-OK`, `RULE-ADB-MISSING`, `RULE-ADB-OK`.
-- `internal/rules/packs/react_native.yaml` (**2** declarative IDs + matrix): retain the `react-native-ecosystem` matrix (which drives **7** `RULE-MATRIX-*` IDs in `engine.go`: `RULE-MATRIX-RN-MISMATCH`, `RULE-MATRIX-NODE-MISSING`, `RULE-MATRIX-NODE-MISMATCH`, `RULE-MATRIX-JAVA-MISSING`, `RULE-MATRIX-JDK-MISMATCH`, `RULE-MATRIX-GRADLE-MISMATCH`, `RULE-MATRIX-COMPATIBLE`) and add **2** declarative rule IDs (`RULE-RN-GRADLE-MISSING`, `RULE-RN-GRADLE-OK`).
-- `internal/rules/tool_evaluators.go` (**12**): `RULE-GIT-MISSING`, `RULE-GIT-OK`, `RULE-NPM-MISSING`, `RULE-NPM-OK`, `RULE-JAVA-MISSING`, `RULE-JAVA-VERSION-MISMATCH`, `RULE-JAVA-HOME-UNSET`, `RULE-JAVA-HOME-INVALID`, `RULE-JAVA-OK`, `RULE-WIN-PS-RESTRICTED`, `RULE-WIN-PS-OK`, `RULE-WIN-STORE-SHADOWING`.
-*(Total: `4 + 5 + 2 + 7 + 12 = 30` distinct active `RULE-*` IDs; `PROBE-*-DEGRADED` normalization IDs from `cmd/devpilot/probes.go` and `FailureType`-based `Caution` findings supplement these when probes fail.)*
+**Counting method:** Count distinct active `RULE-*` IDs across `internal/rules/packs/*.yaml` and `internal/rules/` evaluators. An ID that appears in both a YAML pack and `tool_evaluators.go` is counted once, in the pack.
+
+**Baseline (27) and M6 target delta (+3 = 30 target):**
+- `internal/rules/packs/node.yaml` (**baseline 3 -> target 4, delta +1**): existing `RULE-NODE-MISSING`, `RULE-NODE-VERSION-MISMATCH`, `RULE-NODE-OK`, plus **+1** `RULE-NODE-PROBE-DEGRADED` (`timeout`/`exec_error`/`malformed_output` -> `Caution`).
+- `internal/rules/packs/android.yaml` (**baseline 5 -> target 5, delta 0**): existing `RULE-ANDROID-SDK-MISSING`, `RULE-ANDROID-PLATFORM-TOOLS-MISSING`, `RULE-ANDROID-SDK-OK`, `RULE-ADB-MISSING`, `RULE-ADB-OK`.
+- `internal/rules/packs/react_native.yaml` (**baseline 0 declarative IDs -> target 2 declarative IDs, delta +2**, plus matrix): retain the `react-native-ecosystem` matrix (which drives **7** `RULE-MATRIX-*` IDs in `engine.go`: `RULE-MATRIX-RN-MISMATCH`, `RULE-MATRIX-NODE-MISSING`, `RULE-MATRIX-NODE-MISMATCH`, `RULE-MATRIX-JAVA-MISSING`, `RULE-MATRIX-JDK-MISMATCH`, `RULE-MATRIX-GRADLE-MISMATCH`, `RULE-MATRIX-COMPATIBLE`) and add **+2** declarative rule IDs (`RULE-RN-GRADLE-MISSING`, `RULE-RN-GRADLE-OK`).
+- `internal/rules/tool_evaluators.go` (**baseline 12 -> target 12, delta 0** non-pack IDs; 5 Android/ADB duplicates excluded): 2 Git (`RULE-GIT-MISSING`, `RULE-GIT-OK`), 2 npm (`RULE-NPM-MISSING`, `RULE-NPM-OK`), 5 Java (`RULE-JAVA-MISSING`, `RULE-JAVA-VERSION-MISMATCH`, `RULE-JAVA-HOME-UNSET`, `RULE-JAVA-HOME-INVALID`, `RULE-JAVA-OK`), and 3 Win (`RULE-WIN-PS-RESTRICTED`, `RULE-WIN-PS-OK`, `RULE-WIN-STORE-SHADOWING`).
+*(Target total after M6 Step 4: `4 + 5 + 2 + 7 + 12 = 30` distinct active `RULE-*` IDs — this is the M6 target, not the current count of 27. `PROBE-*-DEGRADED` normalization IDs from `cmd/devpilot/probes.go` and `FailureType`-based `Caution` findings supplement these when probes fail.)*
 
 Corpus fixtures (**10 directories** in `testdata/corpus/`): retain `valid-node`, `broken-node`, `react-native-app`, `expo-app`, and add 6 targeted fixtures (`node-timeout`, `java-home-unset`, `android-sdk-missing`, `adb-timeout`, `rn-matrix-mismatch`, `windows-ps-restricted`).
 
