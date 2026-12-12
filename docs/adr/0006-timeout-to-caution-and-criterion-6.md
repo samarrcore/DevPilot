@@ -7,20 +7,26 @@
 ---
 
 ## Context
-M5 Criterion 6 (`docs/milestones/M5.md` §4 item 6) and ADR 0003 §5 deferred fixing the upstream root cause where `execer.Run` timeouts and execution errors returned `Found = false` from `internal/probe/` and were evaluated as `SeverityGrounded` (exit `1`) by `internal/rules/`. With ADR 0005 adding `FailureType` and `ProbeError` alongside `Found`, M6 must specify the exact severity mapping for every probe outcome and formally close the deferred M5 Criterion 6 gap.
+M5 Criterion 6 (`docs/milestones/M5.md` §4 item 6) and ADR 0003 §5 deferred fixing the upstream root cause where `execer.Run` timeouts and execution errors returned `Found = false` from `internal/probe/` and were evaluated as `SeverityGrounded` (exit `1`) by `internal/rules/`. Currently, `OSExecer.Run` (`internal/probe/exec.go:90-106`) returns the raw `cmd.Run()` error (which is `*exec.ExitError` on kill) and the three security checks (`exec.go:74, 87, 117`) return plain `fmt.Errorf` values, so callers cannot distinguish a timeout or security block from an ordinary exit error using `errors.Is`. With ADR 0005 adding `FailureType` and `ProbeError` alongside `Found`, M6 must define the `exec.go` error contract, specify the exact severity mapping for every probe outcome, and formally close the deferred M5 Criterion 6 gap.
 
 ## Options
 - **Option A — Map all non-missing probe execution failures to `SeverityCaution`:** Timeouts (`context.DeadlineExceeded`), execution errors (`execer.Run` non-zero exit / OS error), security policy blocks (`security_blocked`), and unparseable version output (`malformed_output`) emit `SeverityCaution` (exit `0` unless another rule is `Grounded`). Genuine `execer.LookPath` misses keep each rule's normal missing-tool severity (`Grounded` for required tools; `Caution` for optional tools like `git`).
 - **Option B — Escalate `timeout` on required runtimes (`node`, `java`) to `SeverityGrounded`:** Treat timeouts on mandatory project tools as hard blockers (exit `1`).
 
 ## Decision
-**Choose Option A: Map `timeout`, `exec_error`, `security_blocked`, and `malformed_output` to `SeverityCaution`; keep genuine missing binaries on `Grounded` (or tool-specific missing severity).**
+**Choose Option A: Export `ErrProbeTimeout` and `ErrSecurityViolation` from `internal/probe/exec.go`, and map `timeout`, `exec_error`, `security_blocked`, and `malformed_output` to `SeverityCaution`; keep genuine missing binaries on `Grounded` (or tool-specific missing severity).**
+
+Required `internal/probe/exec.go` contract (M6 Step 2 write-set: `internal/probe/exec.go`, `internal/probe/exec_test.go`):
+- Export sentinels `ErrProbeTimeout` and `ErrSecurityViolation`.
+- In `OSExecer.Run` (`exec.go:90-106`), after `cmd.Run()` returns an error, check `ctx.Err() == context.DeadlineExceeded` and wrap the returned error with `ErrProbeTimeout` (instead of returning raw `*exec.ExitError` on kill).
+- Wrap the three security `fmt.Errorf` calls (`exec.go:74, 87, 117`) with `ErrSecurityViolation`.
+- Add a forced-timeout test in `internal/probe/exec_test.go` proving `errors.Is(err, ErrProbeTimeout)` on a real timed-out command.
 
 | Probe Outcome (`FailureType`) | Condition | Finding Severity | Exit Code Impact |
 |---|---|---|---|
-| `timeout` | `execer.Run` hits `context.DeadlineExceeded` (`3s` cap) | `Caution` | `0` (advisory) |
-| `exec_error` | `LookPath` succeeded; `execer.Run` returned non-zero / OS error | `Caution` | `0` (advisory) |
-| `security_blocked` | `OSExecer` rejected allowlist / relative path / working dir | `Caution` | `0` (advisory) |
+| `timeout` | `errors.Is(err, ErrProbeTimeout)` (`ctx.Err() == context.DeadlineExceeded`, `3s` cap) | `Caution` | `0` (advisory) |
+| `exec_error` | `LookPath` succeeded; `execer.Run` returned non-zero / OS error (not timeout/security) | `Caution` | `0` (advisory) |
+| `security_blocked` | `errors.Is(err, ErrSecurityViolation)` (`OSExecer` rejected allowlist / relative path / working dir) | `Caution` | `0` (advisory) |
 | `malformed_output` | `LookPath` and `execer.Run` succeeded; version regex did not match | `Caution` | `0` (advisory) |
 | `""` (`Found == false`) | `execer.LookPath` failed (binary not installed / not on `PATH`) | `Grounded` (for required tools: `node`, `npm`, `java`/RN, `adb`/RN, `android_sdk`/RN; `Caution` for optional `git`) | `1` when `Grounded` |
 
