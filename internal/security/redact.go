@@ -29,8 +29,9 @@ var (
 	secretEnvRegex = regexp.MustCompile(
 		`(?i)\b(access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|npm[_-]?token|auth[_-]?token|api[_-]?key|secret|password|token)\s*[:=]\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|"[^"\r\n]*$|'[^'\r\n]*$|\S+)`,
 	)
-	sgrSequenceRegex = regexp.MustCompile(`\x1b\[([0-9;:]*)m`)
-	oscColorRegex    = regexp.MustCompile(`\x1b\](?:10|11|12);`)
+	sgrSequenceRegex        = regexp.MustCompile(`\x1b\[([0-9;:]*)m`)
+	oscColorRegex           = regexp.MustCompile(`\x1b\](?:10|11|12);`)
+	genericUserSegmentRegex = regexp.MustCompile(`(?i)([\\/]Users[\\/]|/home/)([^\\/"'\s,;:\)\]]+)`)
 )
 
 // reservedHostWords lists common short words, tool names, and DevPilot domain
@@ -275,6 +276,7 @@ func RedactPath(path string) string {
 	if user := os.Getenv("USER"); user != "" && !strings.EqualFold(user, os.Getenv("USERNAME")) {
 		path = redactUsersHomeInText(path, user)
 	}
+	path = redactGenericUserSegments(path)
 
 	return path
 }
@@ -324,6 +326,19 @@ func redactUsersHomeInText(s, username string) string {
 	return reUser.ReplaceAllString(s, "${1}<user>${2}")
 }
 
+func redactGenericUserSegments(s string) string {
+	return genericUserSegmentRegex.ReplaceAllStringFunc(s, func(m string) string {
+		sub := genericUserSegmentRegex.FindStringSubmatch(m)
+		if len(sub) != 3 {
+			return m
+		}
+		if sub[2] == "<user>" || sub[2] == "<redacted-user>" {
+			return m
+		}
+		return sub[1] + "<redacted-user>"
+	})
+}
+
 // RedactString sanitizes arbitrary string output from probes, error logs,
 // reports, and JSON by stripping control sequences and redacting paths,
 // usernames, tokens/secrets, and hostnames.
@@ -353,6 +368,7 @@ func redactPathsAndSecrets(s string) string {
 	if user := os.Getenv("USER"); user != "" && !strings.EqualFold(user, os.Getenv("USERNAME")) {
 		s = redactUsersHomeInText(s, user)
 	}
+	s = redactGenericUserSegments(s)
 
 	// 3. Redact proxy credentials, tokens, and key/value secrets before hostnames
 	// so a hostname inside a credential cannot split a token match.

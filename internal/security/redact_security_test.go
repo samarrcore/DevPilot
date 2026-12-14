@@ -185,20 +185,22 @@ func TestRedactPath_SeparatorBoundary(t *testing.T) {
 			in:   `C:\Users\sam`,
 			want: "~",
 		},
+		// The generic user-segment rule redacts all user names; this test still guarantees replacePathPrefix never produces `~_other`.
 		{
 			name: "userprofile_sibling_must_not_match",
 			in:   `C:\Users\sam_other\file`,
-			want: `C:\Users\sam_other\file`,
+			want: `C:\Users\<redacted-user>\file`,
 		},
 		{
 			name: "home_with_subpath",
 			in:   "/home/sam/proj",
 			want: filepath.Join("~", "proj"),
 		},
+		// The generic user-segment rule redacts all user names; this test still guarantees replacePathPrefix never produces `~_other`.
 		{
 			name: "home_sibling_must_not_match",
 			in:   "/home/sam_other/file",
-			want: "/home/sam_other/file",
+			want: "/home/<redacted-user>/file",
 		},
 		{
 			name: "strips_control_sequences",
@@ -210,6 +212,9 @@ func TestRedactPath_SeparatorBoundary(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := RedactPath(tc.in)
+			if strings.Contains(got, "~_other") {
+				t.Fatalf("RedactPath(%q) produced ~_other: %q", tc.in, got)
+			}
 			if got != tc.want {
 				t.Fatalf("RedactPath(%q) = %q, want %q", tc.in, got, tc.want)
 			}
@@ -453,5 +458,34 @@ func TestColorAndEscapeValidator_ExtendedSGRAndC1(t *testing.T) {
 				t.Fatalf("expected ValidateNoColorOutput to allow %q, got: %v", tc.out, err)
 			}
 		})
+	}
+}
+
+func TestRedactString_GenericUserSegmentWithoutEnv(t *testing.T) {
+	for _, envName := range []string{"USERNAME", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "USER"} {
+		t.Setenv(envName, "")
+	}
+
+	winGot := RedactString(`C:\Users\fakeuser99\repo`)
+	if strings.Contains(winGot, "fakeuser99") {
+		t.Errorf("RedactString leaked generic Windows user segment: %q", winGot)
+	}
+
+	posixGot := RedactString(`/home/fakeuser99/repo`)
+	if strings.Contains(posixGot, "fakeuser99") {
+		t.Errorf("RedactString leaked generic POSIX user segment: %q", posixGot)
+	}
+
+	pathGot := RedactPath(`C:\Users\fakeuser99\tools\node.exe`)
+	if strings.Contains(pathGot, "fakeuser99") {
+		t.Errorf("RedactPath leaked generic Windows user segment: %q", pathGot)
+	}
+
+	projectPath := `C:\my folder\projects\DevPilot`
+	if got := RedactString(projectPath); got != projectPath {
+		t.Errorf("RedactString over-redacted non-user path: got %q, want %q", got, projectPath)
+	}
+	if got := RedactPath(projectPath); got != projectPath {
+		t.Errorf("RedactPath over-redacted non-user path: got %q, want %q", got, projectPath)
 	}
 }
