@@ -17,10 +17,10 @@ func ProbeNpm(ctx context.Context, execer Execer) ToolResult {
 	path, err := execer.LookPath("npm")
 	if err != nil {
 		res.Found = false
-		res.Error = "npm executable was not found on PATH"
+		res.Error = sanitizeProbeDetail("npm executable was not found on PATH")
 		return res
 	}
-	res.Path = security.RedactPath(path)
+	res.Path = sanitizeProbeDetail(security.RedactPath(path))
 
 	stdout, stderr, err := execer.Run(ctx, "npm", "-v")
 	if err != nil {
@@ -29,11 +29,11 @@ func ProbeNpm(ctx context.Context, execer Execer) ToolResult {
 		if stderr != "" {
 			errMsg = stderr
 		}
-		res.Error = security.RedactString(errMsg)
+		res.Error = sanitizeProbeDetail(errMsg)
 		return res
 	}
 
-	res.RawOutput = stdout
+	res.RawOutput = sanitizeProbeDetail(stdout)
 	matches := npmVersionRegex.FindStringSubmatch(stdout)
 	if len(matches) >= 2 {
 		res.Found = true

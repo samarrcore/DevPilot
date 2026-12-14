@@ -18,10 +18,10 @@ func ProbeJava(ctx context.Context, execer Execer) ToolResult {
 	path, err := execer.LookPath("java")
 	if err != nil {
 		res.Found = false
-		res.Error = "java executable was not found on PATH"
+		res.Error = sanitizeProbeDetail("java executable was not found on PATH")
 		return res
 	}
-	res.Path = security.RedactPath(path)
+	res.Path = sanitizeProbeDetail(security.RedactPath(path))
 
 	stdout, stderr, err := execer.Run(ctx, "java", "-version")
 	if err != nil {
@@ -30,12 +30,12 @@ func ProbeJava(ctx context.Context, execer Execer) ToolResult {
 		if stderr != "" {
 			errMsg = stderr
 		}
-		res.Error = security.RedactString(errMsg)
+		res.Error = sanitizeProbeDetail(errMsg)
 		return res
 	}
 
 	combined := strings.TrimSpace(stdout + "\n" + stderr)
-	res.RawOutput = combined
+	res.RawOutput = sanitizeProbeDetail(combined)
 
 	matches := javaVersionRegex.FindStringSubmatch(combined)
 	if len(matches) >= 2 {

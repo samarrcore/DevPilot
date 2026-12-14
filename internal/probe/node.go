@@ -27,10 +27,10 @@ func ProbeNode(ctx context.Context, execer Execer) NodeResult {
 	path, err := execer.LookPath("node")
 	if err != nil {
 		result.Found = false
-		result.Error = "Node.js executable was not found on PATH"
+		result.Error = sanitizeProbeDetail("Node.js executable was not found on PATH")
 		return result
 	}
-	result.Path = security.RedactPath(path)
+	result.Path = sanitizeProbeDetail(security.RedactPath(path))
 
 	// Run version probe
 	stdout, stderr, err := execer.Run(ctx, "node", "-v")
@@ -40,11 +40,11 @@ func ProbeNode(ctx context.Context, execer Execer) NodeResult {
 		if stderr != "" {
 			errMsg = stderr
 		}
-		result.Error = security.RedactString(errMsg)
+		result.Error = sanitizeProbeDetail(errMsg)
 		return result
 	}
 
-	result.RawOutput = stdout
+	result.RawOutput = sanitizeProbeDetail(stdout)
 	matches := nodeVersionRegex.FindStringSubmatch(stdout)
 	if len(matches) >= 2 {
 		result.Found = true

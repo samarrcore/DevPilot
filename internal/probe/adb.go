@@ -17,10 +17,10 @@ func ProbeAdb(ctx context.Context, execer Execer) ToolResult {
 	path, err := execer.LookPath("adb")
 	if err != nil {
 		res.Found = false
-		res.Error = "adb executable was not found on PATH"
+		res.Error = sanitizeProbeDetail("adb executable was not found on PATH")
 		return res
 	}
-	res.Path = security.RedactPath(path)
+	res.Path = sanitizeProbeDetail(security.RedactPath(path))
 
 	stdout, stderr, err := execer.Run(ctx, "adb", "version")
 	if err != nil {
@@ -29,12 +29,12 @@ func ProbeAdb(ctx context.Context, execer Execer) ToolResult {
 		if stderr != "" {
 			errMsg = stderr
 		}
-		res.Error = security.RedactString(errMsg)
+		res.Error = sanitizeProbeDetail(errMsg)
 		return res
 	}
 
 	combined := strings.TrimSpace(stdout + "\n" + stderr)
-	res.RawOutput = combined
+	res.RawOutput = sanitizeProbeDetail(combined)
 
 	matches := adbVersionRegex.FindStringSubmatch(combined)
 	if len(matches) >= 2 {

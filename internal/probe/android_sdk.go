@@ -48,7 +48,7 @@ func ProbeAndroidSDK() AndroidSDKResult {
 	}
 
 	if sdkPath == "" {
-		res.Error = "Neither ANDROID_HOME nor ANDROID_SDK_ROOT is set, and default SDK folder not found"
+		res.Error = sanitizeProbeDetail("Neither ANDROID_HOME nor ANDROID_SDK_ROOT is set, and default SDK folder not found")
 		return res
 	}
 
@@ -57,7 +57,7 @@ func ProbeAndroidSDK() AndroidSDKResult {
 	info, err := os.Stat(sdkPath)
 	if err != nil || !info.IsDir() {
 		res.DirectoryExists = false
-		res.Error = "Android SDK directory does not exist or is not a directory"
+		res.Error = sanitizeProbeDetail("Android SDK directory does not exist or is not a directory")
 		return res
 	}
 	res.DirectoryExists = true
