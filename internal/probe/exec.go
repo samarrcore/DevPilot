@@ -2,12 +2,15 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"devpilot/internal/security"
 )
 
 // Execer abstracts command execution for testability and safety.
@@ -30,6 +33,13 @@ var AllowedCommands = map[string][]string{
 const (
 	// MaxOutputBytes limits captured output to 64KB per probe (Security Rule 2).
 	MaxOutputBytes = 64 * 1024
+)
+
+var (
+	// ErrProbeTimeout is returned when a probe command exceeds its execution timeout.
+	ErrProbeTimeout = errors.New("probe timed out")
+	// ErrSecurityViolation is returned when a probe violates allowlist or path-resolution rules.
+	ErrSecurityViolation = errors.New("security violation")
 )
 
 // limitedBuffer captures up to max bytes, discarding excess to avoid memory exhaustion.
@@ -71,7 +81,7 @@ func (e *OSExecer) Run(ctx context.Context, command string, args ...string) (str
 	// Security check: Binary must be in allowlist
 	allowedArgs, ok := AllowedCommands[command]
 	if !ok {
-		return "", "", fmt.Errorf("security violation: execution of %q is not in the probe allowlist", command)
+		return "", "", fmt.Errorf("%w: execution of %q is not in the probe allowlist", ErrSecurityViolation, security.RedactPath(filepath.Base(command)))
 	}
 
 	// Security check: Arguments must match allowlist
@@ -84,7 +94,7 @@ func (e *OSExecer) Run(ctx context.Context, command string, args ...string) (str
 		}
 	}
 	if !matched {
-		return "", "", fmt.Errorf("security violation: arguments %q for command %q are not allowed", argJoined, command)
+		return "", "", fmt.Errorf("%w: arguments for command %q are not allowed", ErrSecurityViolation, security.RedactString(filepath.Base(command)))
 	}
 
 	if e.Timeout > 0 {
@@ -103,6 +113,9 @@ func (e *OSExecer) Run(ctx context.Context, command string, args ...string) (str
 	cmd.Stderr = stderrBuf
 
 	err := cmd.Run()
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		return strings.TrimSpace(stdoutBuf.String()), strings.TrimSpace(stderrBuf.String()), fmt.Errorf("%w: probe timed out", ErrProbeTimeout)
+	}
 	return strings.TrimSpace(stdoutBuf.String()), strings.TrimSpace(stderrBuf.String()), err
 }
 
@@ -114,7 +127,7 @@ func (e *OSExecer) LookPath(file string) (string, error) {
 	}
 	// Check for Go's ErrDot or relative path
 	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("security violation: executable %q resolved to relative path %q", file, path)
+		return "", fmt.Errorf("%w: executable %q resolved to relative path", ErrSecurityViolation, security.RedactString(filepath.Base(file)))
 	}
 	return path, nil
 }
