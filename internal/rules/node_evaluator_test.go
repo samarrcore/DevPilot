@@ -92,3 +92,26 @@ func TestEvaluateNode_Clear(t *testing.T) {
 		t.Fatalf("expected no fix needed for Clear finding")
 	}
 }
+
+func TestEvaluateNode_FailureTypesMapToCaution(t *testing.T) {
+	expected := &infer.ExpectedEnv{IsReactNative: true, NodeRange: ">=18.0.0", NodeSource: "package.json"}
+	for _, ft := range []string{
+		probe.FailureTimeout,
+		probe.FailureExecError,
+		probe.FailureSecurityBlocked,
+		probe.FailureMalformedOutput,
+	} {
+		t.Run(ft, func(t *testing.T) {
+			res := probe.NodeResult{
+				Found:       false,
+				FailureType: ft,
+				ProbeError:  "probe failed: " + ft,
+				Error:       "probe failed: " + ft,
+			}
+			f := EvaluateNode(res, expected)
+			if f.Severity != model.SeverityCaution {
+				t.Fatalf("FailureType %q expected Caution, got %s", ft, f.Severity)
+			}
+		})
+	}
+}

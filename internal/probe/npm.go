@@ -17,7 +17,8 @@ func ProbeNpm(ctx context.Context, execer Execer) ToolResult {
 	path, err := execer.LookPath("npm")
 	if err != nil {
 		res.Found = false
-		res.Error = sanitizeProbeDetail("npm executable was not found on PATH")
+		res.FailureType, res.ProbeError = classifyLookPathError(err, "npm executable was not found on PATH")
+		res.Error = res.ProbeError
 		return res
 	}
 	res.Path = sanitizeProbeDetail(security.RedactPath(path))
@@ -25,11 +26,8 @@ func ProbeNpm(ctx context.Context, execer Execer) ToolResult {
 	stdout, stderr, err := execer.Run(ctx, "npm", "-v")
 	if err != nil {
 		res.Found = false
-		errMsg := err.Error()
-		if stderr != "" {
-			errMsg = stderr
-		}
-		res.Error = sanitizeProbeDetail(errMsg)
+		res.FailureType, res.ProbeError = classifyRunFailure(err, stderr)
+		res.Error = res.ProbeError
 		return res
 	}
 
@@ -39,8 +37,10 @@ func ProbeNpm(ctx context.Context, execer Execer) ToolResult {
 		res.Found = true
 		res.Version = matches[1]
 	} else {
-		res.Found = true
-		res.Version = strings.TrimSpace(stdout)
+		res.Found = false
+		res.FailureType = FailureMalformedOutput
+		res.ProbeError = sanitizeProbeDetail("unrecognized npm version output: " + strings.TrimSpace(stdout))
+		res.Error = res.ProbeError
 	}
 
 	return res

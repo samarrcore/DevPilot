@@ -10,21 +10,26 @@ import (
 
 // EvaluateNode evaluates the probed Node.js environment against the project's expected requirements.
 func EvaluateNode(actual probe.NodeResult, expected *infer.ExpectedEnv) model.Finding {
-	// Case 1: Node is missing entirely -> Hard blocker (Grounded)
-	if !actual.Found {
+	// Case 1: Node is missing or probe failed -> Grounded if missing, Caution if probe failure
+	if !probeReady(actual.Found, actual.FailureType) {
 		expectedRange := "installed"
 		if expected != nil && expected.NodeRange != "" {
 			expectedRange = expected.NodeRange
 		}
-		return model.Finding{
+		status, detail := failureStatusAndDetail(actual.FailureType, actual.ProbeError, actual.Error)
+		title := "Node.js runtime is not installed or not in PATH"
+		if actual.FailureType != "" {
+			title = fmt.Sprintf("Node.js probe degraded (%s)", sanitizeRuleText(actual.FailureType))
+		}
+		return sanitizeFinding(model.Finding{
 			ID:       "RULE-NODE-MISSING",
-			Title:    "Node.js runtime is not installed or not in PATH",
+			Title:    title,
 			Category: model.CategoryTooling,
-			Severity: model.SeverityGrounded,
+			Severity: failureSeverity(actual.FailureType, model.SeverityGrounded),
 			Evidence: []model.Evidence{
-				{Key: "status", Value: "missing", Source: "probe:node"},
+				{Key: "status", Value: status, Source: "probe:node"},
 				{Key: "expected_version", Value: expectedRange, Source: expectedSource(expected)},
-				{Key: "error", Value: actual.Error, Source: "probe:node"},
+				{Key: "error", Value: detail, Source: "probe:node"},
 			},
 			Fix: &model.Fix{
 				ActionType: model.ActionInstallToolVersion,
@@ -37,7 +42,7 @@ func EvaluateNode(actual probe.NodeResult, expected *infer.ExpectedEnv) model.Fi
 			},
 			Risk:   model.RiskLow,
 			Verify: "node -v",
-		}
+		})
 	}
 
 	// Case 2: Node is present, but repo has explicit version requirements
@@ -59,7 +64,7 @@ func EvaluateNode(actual probe.NodeResult, expected *infer.ExpectedEnv) model.Fi
 				installTarget = "lts"
 			}
 
-			return model.Finding{
+			return sanitizeFinding(model.Finding{
 				ID:       "RULE-NODE-VERSION-MISMATCH",
 				Title:    fmt.Sprintf("Node.js version %s does not satisfy %s", actual.Version, expected.NodeRange),
 				Category: model.CategoryTooling,
@@ -80,7 +85,7 @@ func EvaluateNode(actual probe.NodeResult, expected *infer.ExpectedEnv) model.Fi
 				},
 				Risk:   model.RiskMedium,
 				Verify: "node -v",
-			}
+			})
 		}
 	}
 
@@ -97,14 +102,14 @@ func EvaluateNode(actual probe.NodeResult, expected *infer.ExpectedEnv) model.Fi
 		})
 	}
 
-	return model.Finding{
+	return sanitizeFinding(model.Finding{
 		ID:       "RULE-NODE-OK",
 		Title:    fmt.Sprintf("Node.js runtime is flight-ready (%s)", actual.Version),
 		Category: model.CategoryTooling,
 		Severity: model.SeverityClear,
 		Evidence: evidence,
 		Verify:   "node -v",
-	}
+	})
 }
 
 func expectedSource(expected *infer.ExpectedEnv) string {

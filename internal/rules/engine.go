@@ -159,17 +159,26 @@ func (e *Engine) evaluateMatrix(matrix Matrix, ctx EvaluationContext) []model.Fi
 
 	// B. Check Node runtime constraint
 	if matchedEntry.Node != "" {
-		if !ctx.Node.Found {
+		if !probeReady(ctx.Node.Found, ctx.Node.FailureType) {
 			hasMismatch = true
+			status, detail := failureStatusAndDetail(ctx.Node.FailureType, ctx.Node.ProbeError, ctx.Node.Error)
+			title := fmt.Sprintf("Node.js runtime is missing (required %s for %s)", matchedEntry.Node, targetDesc)
+			if ctx.Node.FailureType != "" {
+				title = fmt.Sprintf("Node.js probe degraded (%s; required %s for %s)", sanitizeRuleText(ctx.Node.FailureType), matchedEntry.Node, targetDesc)
+			}
+			ev := []model.Evidence{
+				{Key: "status", Value: status, Source: "probe:node"},
+				{Key: "matrix_requirement", Value: matchedEntry.Node, Source: "matrix:react_native"},
+			}
+			if detail != "" {
+				ev = append(ev, model.Evidence{Key: "error", Value: detail, Source: "probe:node"})
+			}
 			findings = append(findings, model.Finding{
 				ID:       "RULE-MATRIX-NODE-MISSING",
-				Title:    fmt.Sprintf("Node.js runtime is missing (required %s for %s)", matchedEntry.Node, targetDesc),
+				Title:    title,
 				Category: model.CategoryTooling,
-				Severity: model.SeverityGrounded,
-				Evidence: []model.Evidence{
-					{Key: "status", Value: "missing", Source: "probe:node"},
-					{Key: "matrix_requirement", Value: matchedEntry.Node, Source: "matrix:react_native"},
-				},
+				Severity: failureSeverity(ctx.Node.FailureType, model.SeverityGrounded),
+				Evidence: ev,
 				Fix: &model.Fix{
 					ActionType: model.ActionInstallToolVersion,
 					Title:      fmt.Sprintf("Install Node.js %s", cleanTargetVersion(matchedEntry.Node)),
@@ -219,17 +228,26 @@ func (e *Engine) evaluateMatrix(matrix Matrix, ctx EvaluationContext) []model.Fi
 
 	// C. Check Java JDK constraint
 	if matchedEntry.JDK != "" {
-		if !ctx.Java.Found {
+		if !probeReady(ctx.Java.Found, ctx.Java.FailureType) {
 			hasMismatch = true
+			status, detail := failureStatusAndDetail(ctx.Java.FailureType, ctx.Java.ProbeError, ctx.Java.Error)
+			title := fmt.Sprintf("Java Development Kit (JDK %s) is missing", matchedEntry.JDK)
+			if ctx.Java.FailureType != "" {
+				title = fmt.Sprintf("Java probe degraded (%s; JDK %s required)", sanitizeRuleText(ctx.Java.FailureType), matchedEntry.JDK)
+			}
+			ev := []model.Evidence{
+				{Key: "status", Value: status, Source: "probe:java"},
+				{Key: "matrix_requirement", Value: fmt.Sprintf("JDK %s", matchedEntry.JDK), Source: "matrix:react_native"},
+			}
+			if detail != "" {
+				ev = append(ev, model.Evidence{Key: "error", Value: detail, Source: "probe:java"})
+			}
 			findings = append(findings, model.Finding{
 				ID:       "RULE-MATRIX-JAVA-MISSING",
-				Title:    fmt.Sprintf("Java Development Kit (JDK %s) is missing", matchedEntry.JDK),
+				Title:    title,
 				Category: model.CategoryTooling,
-				Severity: model.SeverityGrounded,
-				Evidence: []model.Evidence{
-					{Key: "status", Value: "missing", Source: "probe:java"},
-					{Key: "matrix_requirement", Value: fmt.Sprintf("JDK %s", matchedEntry.JDK), Source: "matrix:react_native"},
-				},
+				Severity: failureSeverity(ctx.Java.FailureType, model.SeverityGrounded),
+				Evidence: ev,
 				Fix: &model.Fix{
 					ActionType: model.ActionInstallToolVersion,
 					Title:      fmt.Sprintf("Install Java Development Kit (JDK %s)", matchedEntry.JDK),
@@ -291,7 +309,7 @@ func (e *Engine) evaluateMatrix(matrix Matrix, ctx EvaluationContext) []model.Fi
 		if ctx.Expected != nil && ctx.Expected.GradleVersion != "" {
 			actualGradle = ctx.Expected.GradleVersion
 			source = ctx.Expected.GradleSource
-		} else if ctx.Gradle.Found {
+		} else if probeReady(ctx.Gradle.Found, ctx.Gradle.FailureType) {
 			actualGradle = ctx.Gradle.Version
 			source = "probe:gradle"
 		}
@@ -333,10 +351,10 @@ func (e *Engine) evaluateMatrix(matrix Matrix, ctx EvaluationContext) []model.Fi
 		evidence := []model.Evidence{
 			{Key: "target", Value: targetDesc, Source: "matrix:react_native"},
 		}
-		if ctx.Node.Found {
+		if probeReady(ctx.Node.Found, ctx.Node.FailureType) {
 			evidence = append(evidence, model.Evidence{Key: "node_version", Value: ctx.Node.Version, Source: "probe:node"})
 		}
-		if ctx.Java.Found {
+		if probeReady(ctx.Java.Found, ctx.Java.FailureType) {
 			evidence = append(evidence, model.Evidence{Key: "jdk_version", Value: ctx.Java.Version, Source: "probe:java"})
 		}
 
@@ -350,6 +368,9 @@ func (e *Engine) evaluateMatrix(matrix Matrix, ctx EvaluationContext) []model.Fi
 		})
 	}
 
+	for i := range findings {
+		findings[i] = sanitizeFinding(findings[i])
+	}
 	return findings
 }
 
@@ -362,14 +383,14 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 	case "node":
 		switch cond.State {
 		case "missing":
-			matched = !ctx.Node.Found
+			matched = !probeReady(ctx.Node.Found, ctx.Node.FailureType)
 		case "version_mismatch":
-			if ctx.Node.Found && ctx.Expected != nil && ctx.Expected.NodeRange != "" {
+			if probeReady(ctx.Node.Found, ctx.Node.FailureType) && ctx.Expected != nil && ctx.Expected.NodeRange != "" {
 				sat, err := Satisfies(ctx.Node.Version, ctx.Expected.NodeRange)
 				matched = (err != nil || !sat)
 			}
 		case "ok":
-			if ctx.Node.Found {
+			if probeReady(ctx.Node.Found, ctx.Node.FailureType) {
 				if ctx.Expected == nil || ctx.Expected.NodeRange == "" {
 					matched = true
 				} else {
@@ -379,14 +400,14 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 			}
 		default:
 			if cond.Range != "" {
-				if !ctx.Node.Found {
+				if !probeReady(ctx.Node.Found, ctx.Node.FailureType) {
 					matched = true
 				} else {
 					sat, err := Satisfies(ctx.Node.Version, cond.Range)
 					matched = (err != nil || !sat)
 				}
 			} else if cond.MinVersion != "" {
-				if !ctx.Node.Found {
+				if !probeReady(ctx.Node.Found, ctx.Node.FailureType) {
 					matched = true
 				} else {
 					act, err1 := ParseVersion(ctx.Node.Version)
@@ -409,22 +430,22 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 	case "adb":
 		switch cond.State {
 		case "missing":
-			matched = !ctx.Adb.Found
+			matched = !probeReady(ctx.Adb.Found, ctx.Adb.FailureType)
 		case "ok":
-			matched = ctx.Adb.Found
+			matched = probeReady(ctx.Adb.Found, ctx.Adb.FailureType)
 		}
 
 	case "java":
 		switch cond.State {
 		case "missing":
-			matched = !ctx.Java.Found
+			matched = !probeReady(ctx.Java.Found, ctx.Java.FailureType)
 		case "version_mismatch":
-			if ctx.Java.Found && ctx.Expected != nil && ctx.Expected.JavaRange != "" {
+			if probeReady(ctx.Java.Found, ctx.Java.FailureType) && ctx.Expected != nil && ctx.Expected.JavaRange != "" {
 				sat, err := Satisfies(ctx.Java.Version, ctx.Expected.JavaRange)
 				matched = (err != nil || !sat)
 			}
 		case "ok":
-			if ctx.Java.Found {
+			if probeReady(ctx.Java.Found, ctx.Java.FailureType) {
 				if ctx.Expected == nil || ctx.Expected.JavaRange == "" {
 					matched = true
 				} else {
@@ -434,7 +455,7 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 			}
 		default:
 			if cond.MinVersion != "" {
-				if !ctx.Java.Found {
+				if !probeReady(ctx.Java.Found, ctx.Java.FailureType) {
 					matched = true
 				} else {
 					act, err1 := ParseVersion(ctx.Java.Version)
@@ -466,11 +487,26 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 		if isAndroidReq {
 			sev = model.SeverityGrounded
 		}
-	} else if rule.ElevateIf == "major_mismatch" && cond.Target == "node" && ctx.Node.Found && ctx.Expected != nil && ctx.Expected.NodeRange != "" {
+	} else if rule.ElevateIf == "major_mismatch" && cond.Target == "node" && probeReady(ctx.Node.Found, ctx.Node.FailureType) && ctx.Expected != nil && ctx.Expected.NodeRange != "" {
 		actVer, errAct := ParseVersion(ctx.Node.Version)
 		tarVer, errTar := ExtractVersion(ctx.Expected.NodeRange)
 		if errAct == nil && errTar == nil && actVer.Major != tarVer.Major {
 			sev = model.SeverityGrounded
+		}
+	}
+
+	switch cond.Target {
+	case "node":
+		if !probeReady(ctx.Node.Found, ctx.Node.FailureType) {
+			sev = failureSeverity(ctx.Node.FailureType, sev)
+		}
+	case "adb":
+		if !probeReady(ctx.Adb.Found, ctx.Adb.FailureType) {
+			sev = failureSeverity(ctx.Adb.FailureType, sev)
+		}
+	case "java":
+		if !probeReady(ctx.Java.Found, ctx.Java.FailureType) {
+			sev = failureSeverity(ctx.Java.FailureType, sev)
 		}
 	}
 
@@ -484,10 +520,14 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 		if ctx.Expected != nil && ctx.Expected.NodeRange != "" {
 			expectedRange = ctx.Expected.NodeRange
 		}
+		status, detail := failureStatusAndDetail(ctx.Node.FailureType, ctx.Node.ProbeError, ctx.Node.Error)
+		if ctx.Node.FailureType != "" {
+			title = fmt.Sprintf("Node.js probe degraded (%s)", sanitizeRuleText(ctx.Node.FailureType))
+		}
 		evidence = []model.Evidence{
-			{Key: "status", Value: "missing", Source: "probe:node"},
+			{Key: "status", Value: status, Source: "probe:node"},
 			{Key: "expected_version", Value: expectedRange, Source: expectedSource(ctx.Expected)},
-			{Key: "error", Value: ctx.Node.Error, Source: "probe:node"},
+			{Key: "error", Value: detail, Source: "probe:node"},
 		}
 
 	case "RULE-NODE-VERSION-MISMATCH":
@@ -534,8 +574,17 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 		}
 
 	case "RULE-ADB-MISSING":
+		status, detail := failureStatusAndDetail(ctx.Adb.FailureType, ctx.Adb.ProbeError, ctx.Adb.Error)
+		if ctx.Adb.FailureType == "" {
+			status = "missing from PATH"
+		} else {
+			title = fmt.Sprintf("Android Debug Bridge (adb) probe degraded (%s)", sanitizeRuleText(ctx.Adb.FailureType))
+		}
 		evidence = []model.Evidence{
-			{Key: "status", Value: "missing from PATH", Source: "probe:adb"},
+			{Key: "status", Value: status, Source: "probe:adb"},
+		}
+		if detail != "" {
+			evidence = append(evidence, model.Evidence{Key: "error", Value: detail, Source: "probe:adb"})
 		}
 
 	case "RULE-ADB-OK":
@@ -589,16 +638,16 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 
 	verify := rule.Verify
 
-	return model.Finding{
+	return sanitizeFinding(model.Finding{
 		ID:       rule.ID,
-		Title:    security.RedactString(title),
+		Title:    title,
 		Category: model.Category(rule.Category),
 		Severity: sev,
 		Evidence: evidence,
 		Fix:      fix,
 		Risk:     risk,
 		Verify:   verify,
-	}, true
+	}), true
 }
 
 // MergeFindings merges and deduplicates base findings with engine findings, ensuring

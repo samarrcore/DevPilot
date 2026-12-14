@@ -17,7 +17,8 @@ func ProbeGradle(ctx context.Context, execer Execer) ToolResult {
 	path, err := execer.LookPath("gradle")
 	if err != nil {
 		res.Found = false
-		res.Error = sanitizeProbeDetail("gradle executable was not found on PATH")
+		res.FailureType, res.ProbeError = classifyLookPathError(err, "gradle executable was not found on PATH")
+		res.Error = res.ProbeError
 		return res
 	}
 	res.Path = sanitizeProbeDetail(security.RedactPath(path))
@@ -25,11 +26,8 @@ func ProbeGradle(ctx context.Context, execer Execer) ToolResult {
 	stdout, stderr, err := execer.Run(ctx, "gradle", "-v")
 	if err != nil {
 		res.Found = false
-		errMsg := err.Error()
-		if stderr != "" {
-			errMsg = stderr
-		}
-		res.Error = sanitizeProbeDetail(errMsg)
+		res.FailureType, res.ProbeError = classifyRunFailure(err, stderr)
+		res.Error = res.ProbeError
 		return res
 	}
 
@@ -41,8 +39,10 @@ func ProbeGradle(ctx context.Context, execer Execer) ToolResult {
 		res.Found = true
 		res.Version = matches[1]
 	} else {
-		res.Found = true
-		res.Version = "unknown"
+		res.Found = false
+		res.FailureType = FailureMalformedOutput
+		res.ProbeError = sanitizeProbeDetail("unrecognized gradle version output: " + combined)
+		res.Error = res.ProbeError
 	}
 
 	return res

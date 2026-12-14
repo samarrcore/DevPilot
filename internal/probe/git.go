@@ -17,7 +17,8 @@ func ProbeGit(ctx context.Context, execer Execer) ToolResult {
 	path, err := execer.LookPath("git")
 	if err != nil {
 		res.Found = false
-		res.Error = sanitizeProbeDetail("git executable was not found on PATH")
+		res.FailureType, res.ProbeError = classifyLookPathError(err, "git executable was not found on PATH")
+		res.Error = res.ProbeError
 		return res
 	}
 	res.Path = sanitizeProbeDetail(security.RedactPath(path))
@@ -25,11 +26,8 @@ func ProbeGit(ctx context.Context, execer Execer) ToolResult {
 	stdout, stderr, err := execer.Run(ctx, "git", "--version")
 	if err != nil {
 		res.Found = false
-		errMsg := err.Error()
-		if stderr != "" {
-			errMsg = stderr
-		}
-		res.Error = sanitizeProbeDetail(errMsg)
+		res.FailureType, res.ProbeError = classifyRunFailure(err, stderr)
+		res.Error = res.ProbeError
 		return res
 	}
 
@@ -39,8 +37,10 @@ func ProbeGit(ctx context.Context, execer Execer) ToolResult {
 		res.Found = true
 		res.Version = matches[1]
 	} else {
-		res.Found = true
-		res.Version = strings.TrimPrefix(strings.TrimSpace(stdout), "git version ")
+		res.Found = false
+		res.FailureType = FailureMalformedOutput
+		res.ProbeError = sanitizeProbeDetail("unrecognized git version output: " + strings.TrimSpace(stdout))
+		res.Error = res.ProbeError
 	}
 
 	return res

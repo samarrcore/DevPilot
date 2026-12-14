@@ -10,15 +10,20 @@ import (
 
 // EvaluateGit checks git CLI availability.
 func EvaluateGit(actual probe.ToolResult) model.Finding {
-	if !actual.Found {
-		return model.Finding{
+	if !probeReady(actual.Found, actual.FailureType) {
+		status, detail := failureStatusAndDetail(actual.FailureType, actual.ProbeError, actual.Error)
+		title := "Git CLI is not installed or not in PATH"
+		if actual.FailureType != "" {
+			title = fmt.Sprintf("Git probe degraded (%s)", sanitizeRuleText(actual.FailureType))
+		}
+		return sanitizeFinding(model.Finding{
 			ID:       "RULE-GIT-MISSING",
-			Title:    "Git CLI is not installed or not in PATH",
+			Title:    title,
 			Category: model.CategoryTooling,
-			Severity: model.SeverityCaution,
+			Severity: failureSeverity(actual.FailureType, model.SeverityCaution),
 			Evidence: []model.Evidence{
-				{Key: "status", Value: "missing", Source: "probe:git"},
-				{Key: "error", Value: actual.Error, Source: "probe:git"},
+				{Key: "status", Value: status, Source: "probe:git"},
+				{Key: "error", Value: detail, Source: "probe:git"},
 			},
 			Fix: &model.Fix{
 				ActionType: model.ActionInstallToolVersion,
@@ -30,10 +35,10 @@ func EvaluateGit(actual probe.ToolResult) model.Finding {
 			},
 			Risk:   model.RiskLow,
 			Verify: "git --version",
-		}
+		})
 	}
 
-	return model.Finding{
+	return sanitizeFinding(model.Finding{
 		ID:       "RULE-GIT-OK",
 		Title:    fmt.Sprintf("Git is flight-ready (%s)", actual.Version),
 		Category: model.CategoryTooling,
@@ -43,20 +48,25 @@ func EvaluateGit(actual probe.ToolResult) model.Finding {
 			{Key: "path", Value: actual.Path, Source: "probe:git"},
 		},
 		Verify: "git --version",
-	}
+	})
 }
 
 // EvaluateNpm checks npm package manager availability.
 func EvaluateNpm(actual probe.ToolResult) model.Finding {
-	if !actual.Found {
-		return model.Finding{
+	if !probeReady(actual.Found, actual.FailureType) {
+		status, detail := failureStatusAndDetail(actual.FailureType, actual.ProbeError, actual.Error)
+		title := "npm package manager is not installed or not in PATH"
+		if actual.FailureType != "" {
+			title = fmt.Sprintf("npm probe degraded (%s)", sanitizeRuleText(actual.FailureType))
+		}
+		return sanitizeFinding(model.Finding{
 			ID:       "RULE-NPM-MISSING",
-			Title:    "npm package manager is not installed or not in PATH",
+			Title:    title,
 			Category: model.CategoryTooling,
-			Severity: model.SeverityGrounded,
+			Severity: failureSeverity(actual.FailureType, model.SeverityGrounded),
 			Evidence: []model.Evidence{
-				{Key: "status", Value: "missing", Source: "probe:npm"},
-				{Key: "error", Value: actual.Error, Source: "probe:npm"},
+				{Key: "status", Value: status, Source: "probe:npm"},
+				{Key: "error", Value: detail, Source: "probe:npm"},
 			},
 			Fix: &model.Fix{
 				ActionType: model.ActionInstallToolVersion,
@@ -69,10 +79,10 @@ func EvaluateNpm(actual probe.ToolResult) model.Finding {
 			},
 			Risk:   model.RiskLow,
 			Verify: "npm -v",
-		}
+		})
 	}
 
-	return model.Finding{
+	return sanitizeFinding(model.Finding{
 		ID:       "RULE-NPM-OK",
 		Title:    fmt.Sprintf("npm package manager is flight-ready (%s)", actual.Version),
 		Category: model.CategoryTooling,
@@ -82,30 +92,35 @@ func EvaluateNpm(actual probe.ToolResult) model.Finding {
 			{Key: "path", Value: actual.Path, Source: "probe:npm"},
 		},
 		Verify: "npm -v",
-	}
+	})
 }
 
 // EvaluateJava checks JDK runtime and JAVA_HOME configuration against project requirements.
 func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expected *infer.ExpectedEnv) model.Finding {
 	isJavaRequired := expected != nil && (expected.IsReactNative || expected.GradleVersion != "" || expected.JavaRange != "")
 
-	if !actual.Found {
-		severity := model.SeverityCaution
+	if !probeReady(actual.Found, actual.FailureType) {
+		missingSev := model.SeverityCaution
 		if isJavaRequired {
-			severity = model.SeverityGrounded // Hard blocker for React Native / Android / Gradle projects
+			missingSev = model.SeverityGrounded // Hard blocker for React Native / Android / Gradle projects
+		}
+		status, detail := failureStatusAndDetail(actual.FailureType, actual.ProbeError, actual.Error)
+		title := "Java runtime (JDK) is not installed or not in PATH"
+		if actual.FailureType != "" {
+			title = fmt.Sprintf("Java probe degraded (%s)", sanitizeRuleText(actual.FailureType))
 		}
 		targetVer := "17"
 		if expected != nil && expected.JavaRange != "" {
 			targetVer = expected.JavaRange
 		}
-		return model.Finding{
+		return sanitizeFinding(model.Finding{
 			ID:       "RULE-JAVA-MISSING",
-			Title:    "Java runtime (JDK) is not installed or not in PATH",
+			Title:    title,
 			Category: model.CategoryTooling,
-			Severity: severity,
+			Severity: failureSeverity(actual.FailureType, missingSev),
 			Evidence: []model.Evidence{
-				{Key: "status", Value: "missing", Source: "probe:java"},
-				{Key: "error", Value: actual.Error, Source: "probe:java"},
+				{Key: "status", Value: status, Source: "probe:java"},
+				{Key: "error", Value: detail, Source: "probe:java"},
 			},
 			Fix: &model.Fix{
 				ActionType: model.ActionInstallToolVersion,
@@ -118,7 +133,7 @@ func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expect
 			},
 			Risk:   model.RiskMedium,
 			Verify: "java -version",
-		}
+		})
 	}
 
 	// Version match check if project specified or inferred a Java requirement
@@ -131,7 +146,7 @@ func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expect
 			if actVer.Major != targetVer.Major {
 				sev = model.SeverityGrounded
 			}
-			return model.Finding{
+			return sanitizeFinding(model.Finding{
 				ID:       "RULE-JAVA-VERSION-MISMATCH",
 				Title:    fmt.Sprintf("Java JDK version %s does not satisfy %s", actual.Version, expected.JavaRange),
 				Category: model.CategoryTooling,
@@ -151,7 +166,7 @@ func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expect
 				},
 				Risk:   model.RiskMedium,
 				Verify: "java -version",
-			}
+			})
 		}
 	}
 
@@ -161,7 +176,7 @@ func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expect
 		if isJavaRequired {
 			severity = model.SeverityGrounded
 		}
-		return model.Finding{
+		return sanitizeFinding(model.Finding{
 			ID:       "RULE-JAVA-HOME-UNSET",
 			Title:    "JAVA_HOME environment variable is not set",
 			Category: model.CategoryMachine,
@@ -180,7 +195,7 @@ func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expect
 			},
 			Risk:   model.RiskLow,
 			Verify: "java -version",
-		}
+		})
 	}
 
 	if !winEnv.JavaHomeValid {
@@ -188,7 +203,7 @@ func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expect
 		if isJavaRequired {
 			severity = model.SeverityGrounded
 		}
-		return model.Finding{
+		return sanitizeFinding(model.Finding{
 			ID:       "RULE-JAVA-HOME-INVALID",
 			Title:    "JAVA_HOME is set but does not point to a valid JDK directory",
 			Category: model.CategoryMachine,
@@ -207,10 +222,10 @@ func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expect
 			},
 			Risk:   model.RiskLow,
 			Verify: "java -version",
-		}
+		})
 	}
 
-	return model.Finding{
+	return sanitizeFinding(model.Finding{
 		ID:       "RULE-JAVA-OK",
 		Title:    fmt.Sprintf("Java Development Kit is flight-ready (%s)", actual.Version),
 		Category: model.CategoryTooling,
@@ -220,7 +235,7 @@ func EvaluateJava(actual probe.ToolResult, winEnv probe.WindowsEnvResult, expect
 			{Key: "java_home", Value: "set (valid)", Source: "probe:windows_env"},
 		},
 		Verify: "java -version",
-	}
+	})
 }
 
 // EvaluateAndroid checks Android SDK and ADB configuration against project requirements.
@@ -295,19 +310,31 @@ func EvaluateAndroid(sdk probe.AndroidSDKResult, adb probe.ToolResult, expected 
 	}
 
 	// 2. ADB CLI finding
-	if !adb.Found {
-		severity := model.SeverityCaution
+	if !probeReady(adb.Found, adb.FailureType) {
+		missingSev := model.SeverityCaution
 		if isAndroidRequired {
-			severity = model.SeverityGrounded
+			missingSev = model.SeverityGrounded
+		}
+		status, detail := failureStatusAndDetail(adb.FailureType, adb.ProbeError, adb.Error)
+		if adb.FailureType == "" {
+			status = "missing from PATH"
+		}
+		title := "Android Debug Bridge (adb) is not on PATH"
+		if adb.FailureType != "" {
+			title = fmt.Sprintf("Android Debug Bridge (adb) probe degraded (%s)", sanitizeRuleText(adb.FailureType))
+		}
+		ev := []model.Evidence{
+			{Key: "status", Value: status, Source: "probe:adb"},
+		}
+		if detail != "" {
+			ev = append(ev, model.Evidence{Key: "error", Value: detail, Source: "probe:adb"})
 		}
 		findings = append(findings, model.Finding{
 			ID:       "RULE-ADB-MISSING",
-			Title:    "Android Debug Bridge (adb) is not on PATH",
+			Title:    title,
 			Category: model.CategoryTooling,
-			Severity: severity,
-			Evidence: []model.Evidence{
-				{Key: "status", Value: "missing from PATH", Source: "probe:adb"},
-			},
+			Severity: failureSeverity(adb.FailureType, missingSev),
+			Evidence: ev,
 			Fix: &model.Fix{
 				ActionType: model.ActionSetEnvVar,
 				Title:      "Add %ANDROID_HOME%\\platform-tools to your User PATH",
@@ -333,6 +360,9 @@ func EvaluateAndroid(sdk probe.AndroidSDKResult, adb probe.ToolResult, expected 
 		})
 	}
 
+	for i := range findings {
+		findings[i] = sanitizeFinding(findings[i])
+	}
 	return findings
 }
 

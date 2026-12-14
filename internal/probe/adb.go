@@ -17,7 +17,8 @@ func ProbeAdb(ctx context.Context, execer Execer) ToolResult {
 	path, err := execer.LookPath("adb")
 	if err != nil {
 		res.Found = false
-		res.Error = sanitizeProbeDetail("adb executable was not found on PATH")
+		res.FailureType, res.ProbeError = classifyLookPathError(err, "adb executable was not found on PATH")
+		res.Error = res.ProbeError
 		return res
 	}
 	res.Path = sanitizeProbeDetail(security.RedactPath(path))
@@ -25,11 +26,8 @@ func ProbeAdb(ctx context.Context, execer Execer) ToolResult {
 	stdout, stderr, err := execer.Run(ctx, "adb", "version")
 	if err != nil {
 		res.Found = false
-		errMsg := err.Error()
-		if stderr != "" {
-			errMsg = stderr
-		}
-		res.Error = sanitizeProbeDetail(errMsg)
+		res.FailureType, res.ProbeError = classifyRunFailure(err, stderr)
+		res.Error = res.ProbeError
 		return res
 	}
 
@@ -41,8 +39,10 @@ func ProbeAdb(ctx context.Context, execer Execer) ToolResult {
 		res.Found = true
 		res.Version = matches[1]
 	} else {
-		res.Found = true
-		res.Version = "installed"
+		res.Found = false
+		res.FailureType = FailureMalformedOutput
+		res.ProbeError = sanitizeProbeDetail("unrecognized adb version output: " + combined)
+		res.Error = res.ProbeError
 	}
 
 	return res

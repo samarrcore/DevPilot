@@ -3,18 +3,19 @@ package probe
 import (
 	"context"
 	"regexp"
-	"strings"
 
 	"devpilot/internal/security"
 )
 
 // NodeResult contains probed information about the local Node runtime.
 type NodeResult struct {
-	Found     bool
-	Version   string // e.g. "20.11.0" (without leading 'v')
-	RawOutput string // e.g. "v20.11.0"
-	Path      string // Redacted path to binary
-	Error     string // Redacted error message if failed
+	Found       bool   `json:"found"`
+	FailureType string `json:"failure_type,omitempty"`
+	Version     string `json:"version"`    // e.g. "20.11.0" (without leading 'v')
+	RawOutput   string `json:"raw_output"` // e.g. "v20.11.0"
+	Path        string `json:"path"`       // Redacted path to binary
+	Error       string `json:"error,omitempty"`       // Redacted error message if failed
+	ProbeError  string `json:"probe_error,omitempty"` // Redacted bounded probe error detail
 }
 
 var nodeVersionRegex = regexp.MustCompile(`v?(\d+\.\d+\.\d+)`)
@@ -27,7 +28,8 @@ func ProbeNode(ctx context.Context, execer Execer) NodeResult {
 	path, err := execer.LookPath("node")
 	if err != nil {
 		result.Found = false
-		result.Error = sanitizeProbeDetail("Node.js executable was not found on PATH")
+		result.FailureType, result.ProbeError = classifyLookPathError(err, "Node.js executable was not found on PATH")
+		result.Error = result.ProbeError
 		return result
 	}
 	result.Path = sanitizeProbeDetail(security.RedactPath(path))
@@ -36,11 +38,8 @@ func ProbeNode(ctx context.Context, execer Execer) NodeResult {
 	stdout, stderr, err := execer.Run(ctx, "node", "-v")
 	if err != nil {
 		result.Found = false
-		errMsg := err.Error()
-		if stderr != "" {
-			errMsg = stderr
-		}
-		result.Error = sanitizeProbeDetail(errMsg)
+		result.FailureType, result.ProbeError = classifyRunFailure(err, stderr)
+		result.Error = result.ProbeError
 		return result
 	}
 
@@ -51,8 +50,10 @@ func ProbeNode(ctx context.Context, execer Execer) NodeResult {
 		result.Version = matches[1]
 	} else {
 		// Found binary, but output was not recognized
-		result.Found = true
-		result.Version = strings.TrimPrefix(stdout, "v")
+		result.Found = false
+		result.FailureType = FailureMalformedOutput
+		result.ProbeError = sanitizeProbeDetail("unrecognized node version output: " + stdout)
+		result.Error = result.ProbeError
 	}
 
 	return result
