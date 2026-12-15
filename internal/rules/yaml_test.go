@@ -3,6 +3,7 @@ package rules
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"devpilot/internal/infer"
@@ -738,6 +739,46 @@ func TestCustomProjectRules_OversizedRuleFileSkipped(t *testing.T) {
 	}
 	if len(packs) != 0 {
 		t.Errorf("expected oversized rule file to be skipped, got %d packs", len(packs))
+	}
+}
+
+func TestPacks_DeclaresThirtyDistinctActiveRuleIDs(t *testing.T) {
+	packs, err := LoadEmbeddedPacks()
+	if err != nil {
+		t.Fatalf("LoadEmbeddedPacks failed: %v", err)
+	}
+
+	distinct := make(map[string]bool)
+	for _, p := range packs {
+		for _, r := range p.Rules {
+			if r.ID != "" {
+				distinct[r.ID] = true
+			}
+		}
+	}
+
+	matrixRegex := regexp.MustCompile(`RULE-MATRIX-[A-Z0-9-]+`)
+	engineSrc, err := os.ReadFile("engine.go")
+	if err != nil {
+		t.Fatalf("read engine.go: %v", err)
+	}
+	for _, id := range matrixRegex.FindAllString(string(engineSrc), -1) {
+		distinct[id] = true
+	}
+
+	ruleRegex := regexp.MustCompile(`RULE-[A-Z0-9-]+`)
+	for _, goFile := range []string{"tool_evaluators.go", "node_evaluator.go"} {
+		src, err := os.ReadFile(goFile)
+		if err != nil {
+			t.Fatalf("read %s: %v", goFile, err)
+		}
+		for _, id := range ruleRegex.FindAllString(string(src), -1) {
+			distinct[id] = true
+		}
+	}
+
+	if len(distinct) != 30 {
+		t.Fatalf("expected 30 distinct active RULE-* IDs (ADR 0007 counting method), got %d", len(distinct))
 	}
 }
 
