@@ -37,3 +37,11 @@ Corpus fixtures (**10 directories** in `testdata/corpus/`): retain `valid-node`,
 
 ## Reversal Condition
 Revisit in v0.2/v1.0 when extending the YAML rule DSL to cover `windows_env` and `java` checks, allowing `tool_evaluators.go` rules to migrate into `packs/*.yaml`.
+
+---
+
+## Engine Trigger Addendum
+1. The three new rule IDs (`RULE-NODE-PROBE-DEGRADED`, `RULE-RN-GRADLE-MISSING`, `RULE-RN-GRADLE-OK`) are not YAML-only. Each requires an `internal/rules/engine.go` (`evaluateRule`) branch that reads `ctx.Node.FailureType` or the existing project flag (`ctx.Expected.IsReactNative` / `ctx.Expected.IsExpo`) alongside `ctx.Gradle`.
+2. The counting method is unchanged (distinct active `RULE-*` IDs, pack-first deduplication).
+3. **Fallback rule:** If an ID cannot be made reachable from data that already exists, that ID is dropped and the target becomes 29. Any such drop is recorded in an addendum, not made silently.
+4. **Reversal condition:** Revisit if the RN/Expo signal is unavailable to the engine and cannot be added without changing `internal/infer` contracts.
