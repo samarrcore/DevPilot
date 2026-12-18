@@ -60,3 +60,12 @@ Revisit in v0.2/v1.0 when extending the YAML rule DSL to cover `windows_env` and
 ## Gradle Rules Must Carry Filter Keys
 - `RULE-RN-GRADLE-MISSING` and `RULE-RN-GRADLE-OK` must emit evidence with `Source: "probe:gradle"` and `condition_target: "gradle"`, so `findingTiedToFailedProbe` (`cmd/devpilot/probes.go`) treats them consistently with the gradle probe.
 - Each gradle rule needs a CLI-level test that proves its filter behavior when the gradle probe fails and when it succeeds.
+
+---
+
+## Addendum: Node Failure Reporting Ownership
+1. **Decision:** A failed node probe (`FailureType != ""`) produces no engine finding. `RULE-NODE-MISSING` fires only on a genuine `LookPath` miss (`FailureType == ""`).
+2. **Single source:** `PROBE-NODE-DEGRADED` (`cmd/devpilot/probes.go`) is the only finding for a failed node probe. This matches the earlier drop of `RULE-NODE-PROBE-DEGRADED`.
+3. **Reason:** A timeout is not a missing binary (ADR 0005), and the CLI filter already removes `RULE-NODE-*` on a failed node probe, so the engine's finding would be dropped or would duplicate `PROBE-NODE-DEGRADED`.
+4. **Consequence (known limit):** Engine-only callers see no node finding on a failed probe. The CLI is the only supported path that reports probe failures, so this is accepted.
+5. **Reversal condition:** Revisit if an engine-only consumer needs a node finding on probe failure.
