@@ -45,3 +45,18 @@ Revisit in v0.2/v1.0 when extending the YAML rule DSL to cover `windows_env` and
 2. The counting method is unchanged (distinct active `RULE-*` IDs, pack-first deduplication).
 3. **Fallback rule:** If an ID cannot be made reachable from data that already exists, that ID is dropped and the target becomes 29. Any such drop is recorded in an addendum, not made silently.
 4. **Reversal condition:** Revisit if the RN/Expo signal is unavailable to the engine and cannot be added without changing `internal/infer` contracts.
+
+---
+
+## Decision: Drop RULE-NODE-PROBE-DEGRADED
+1. `RULE-NODE-PROBE-DEGRADED` is dropped from the plan.
+2. **Reason:** The failed-probe case is already reported by `PROBE-NODE-DEGRADED` (`cmd/devpilot/probes.go`), and `findingTiedToFailedProbe` removes any `RULE-NODE-*` finding when the node probe failed. Keeping the ID would either be dead on the case it was designed for, or duplicate `PROBE-NODE-DEGRADED`.
+3. **Revised target:** **29** distinct active `RULE-*` IDs, using the same counting method. Arithmetic: `node` 3 + `android` 5 + `react_native` 2 (after adding the gradle pair) + matrix 7 + non-pack 12 = **29**.
+4. `internal/rules/packs/node.yaml` is unchanged at 3 IDs. The node write-set item for `RULE-NODE-PROBE-DEGRADED` is removed.
+5. The fallback in the Engine Trigger Addendum (Step 4-pre addendum) is applied and recorded here.
+
+---
+
+## Gradle Rules Must Carry Filter Keys
+- `RULE-RN-GRADLE-MISSING` and `RULE-RN-GRADLE-OK` must emit evidence with `Source: "probe:gradle"` and `condition_target: "gradle"`, so `findingTiedToFailedProbe` (`cmd/devpilot/probes.go`) treats them consistently with the gradle probe.
+- Each gradle rule needs a CLI-level test that proves its filter behavior when the gradle probe fails and when it succeeds.
