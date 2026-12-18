@@ -383,7 +383,7 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 	case "node":
 		switch cond.State {
 		case "missing":
-			matched = !probeReady(ctx.Node.Found, ctx.Node.FailureType)
+			matched = !probeReady(ctx.Node.Found, ctx.Node.FailureType) && ctx.Node.FailureType == ""
 		case "version_mismatch":
 			if probeReady(ctx.Node.Found, ctx.Node.FailureType) && ctx.Expected != nil && ctx.Expected.NodeRange != "" {
 				sat, err := Satisfies(ctx.Node.Version, ctx.Expected.NodeRange)
