@@ -1,6 +1,44 @@
 name: react-native-compatibility
 description: Compatibility matrix for React Native, Expo SDK, Node, JDK, and Gradle
 version: 1.0.0
+rules:
+  - id: RULE-RN-GRADLE-MISSING
+    title: Gradle build tool is not installed or not in PATH
+    category: tooling
+    severity: Grounded
+    condition:
+      target: gradle
+      state: missing
+    evidence:
+      - key: status
+        value: missing
+        source: probe:gradle
+      - key: condition_target
+        value: gradle
+        source: probe:gradle
+    fix:
+      action_type: install_tool_version
+      title: Install Gradle or configure the Android project Gradle wrapper
+      params:
+        tool: gradle
+        version: target
+      explanation: React Native and Expo Android builds require Gradle or a working gradlew wrapper.
+    risk: medium
+    verify: gradle -v
+
+  - id: RULE-RN-GRADLE-OK
+    title: Gradle build tool is flight-ready
+    category: tooling
+    severity: Clear
+    condition:
+      target: gradle
+      state: ok
+    evidence:
+      - key: condition_target
+        value: gradle
+        source: probe:gradle
+    verify: gradle -v
+
 matrices:
   - name: react-native-ecosystem
     target: react_native

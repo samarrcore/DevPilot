@@ -465,6 +465,17 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 			}
 		}
 
+	case "gradle":
+		isRN := ctx.Expected != nil && (ctx.Expected.IsReactNative || ctx.Expected.IsExpo)
+		if isRN {
+			switch cond.State {
+			case "missing":
+				matched = !probeReady(ctx.Gradle.Found, ctx.Gradle.FailureType) && ctx.Gradle.FailureType == ""
+			case "ok":
+				matched = probeReady(ctx.Gradle.Found, ctx.Gradle.FailureType)
+			}
+		}
+
 	case "env":
 		if cond.Name != "" {
 			val := os.Getenv(cond.Name)
@@ -507,6 +518,10 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 	case "java":
 		if !probeReady(ctx.Java.Found, ctx.Java.FailureType) {
 			sev = failureSeverity(ctx.Java.FailureType, sev)
+		}
+	case "gradle":
+		if !probeReady(ctx.Gradle.Found, ctx.Gradle.FailureType) {
+			sev = failureSeverity(ctx.Gradle.FailureType, sev)
 		}
 	}
 
@@ -592,6 +607,29 @@ func (e *Engine) evaluateRule(rule DeclarativeRule, ctx EvaluationContext) (mode
 		evidence = []model.Evidence{
 			{Key: "version", Value: ctx.Adb.Version, Source: "probe:adb"},
 			{Key: "path", Value: security.RedactPath(ctx.Adb.Path), Source: "probe:adb"},
+		}
+
+	case "RULE-RN-GRADLE-MISSING":
+		status, detail := failureStatusAndDetail(ctx.Gradle.FailureType, ctx.Gradle.ProbeError, ctx.Gradle.Error)
+		if ctx.Gradle.FailureType == "" {
+			status = "missing"
+		} else {
+			title = fmt.Sprintf("Gradle probe degraded (%s)", sanitizeRuleText(ctx.Gradle.FailureType))
+		}
+		evidence = []model.Evidence{
+			{Key: "status", Value: status, Source: "probe:gradle"},
+			{Key: "condition_target", Value: "gradle", Source: "probe:gradle"},
+		}
+		if detail != "" {
+			evidence = append(evidence, model.Evidence{Key: "error", Value: detail, Source: "probe:gradle"})
+		}
+
+	case "RULE-RN-GRADLE-OK":
+		title = fmt.Sprintf("Gradle build tool is flight-ready (%s)", ctx.Gradle.Version)
+		evidence = []model.Evidence{
+			{Key: "version", Value: ctx.Gradle.Version, Source: "probe:gradle"},
+			{Key: "executable_path", Value: security.RedactPath(ctx.Gradle.Path), Source: "probe:gradle"},
+			{Key: "condition_target", Value: "gradle", Source: "probe:gradle"},
 		}
 
 	default:

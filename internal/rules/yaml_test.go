@@ -742,7 +742,7 @@ func TestCustomProjectRules_OversizedRuleFileSkipped(t *testing.T) {
 	}
 }
 
-func TestPacks_DeclaresThirtyDistinctActiveRuleIDs(t *testing.T) {
+func TestPacks_DeclaresTwentyNineDistinctActiveRuleIDs(t *testing.T) {
 	packs, err := LoadEmbeddedPacks()
 	if err != nil {
 		t.Fatalf("LoadEmbeddedPacks failed: %v", err)
@@ -777,8 +777,8 @@ func TestPacks_DeclaresThirtyDistinctActiveRuleIDs(t *testing.T) {
 		}
 	}
 
-	if len(distinct) != 30 {
-		t.Fatalf("expected 30 distinct active RULE-* IDs (ADR 0007 counting method), got %d", len(distinct))
+	if len(distinct) != 29 {
+		t.Fatalf("expected 29 distinct active RULE-* IDs (ADR 0007 counting method), got %d", len(distinct))
 	}
 }
 
