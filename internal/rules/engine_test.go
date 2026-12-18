@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"strings"
 	"testing"
 
 	"devpilot/internal/infer"
@@ -17,14 +18,13 @@ func findRule(findings []model.Finding, id string) (model.Finding, bool) {
 	return model.Finding{}, false
 }
 
-func TestEngine_NodeProbeDegradedFiresOnFailureType(t *testing.T) {
+func TestEngine_NodeFailedProbeEmitsNoEngineFinding(t *testing.T) {
 	eng, err := NewEngine()
 	if err != nil {
 		t.Fatalf("NewEngine failed: %v", err)
 	}
 
-	// Positive: FailureType != "" produces RULE-NODE-PROBE-DEGRADED with Caution.
-	degraded := eng.Evaluate(EvaluationContext{
+	findings := eng.Evaluate(EvaluationContext{
 		Node: probe.NodeResult{
 			Found:       false,
 			FailureType: probe.FailureTimeout,
@@ -32,26 +32,13 @@ func TestEngine_NodeProbeDegradedFiresOnFailureType(t *testing.T) {
 			Error:       "probe timed out",
 		},
 	})
-	f, ok := findRule(degraded, "RULE-NODE-PROBE-DEGRADED")
-	if !ok {
-		t.Fatalf("expected RULE-NODE-PROBE-DEGRADED when FailureType=%q, got findings: %+v", probe.FailureTimeout, degraded)
+	if _, ok := findRule(findings, "RULE-NODE-MISSING"); ok {
+		t.Errorf("did not expect RULE-NODE-MISSING when FailureType=%q", probe.FailureTimeout)
 	}
-	if f.Severity != model.SeverityCaution {
-		t.Errorf("expected SeverityCaution for RULE-NODE-PROBE-DEGRADED, got %s", f.Severity)
-	}
-
-	// Negative: empty FailureType must not produce RULE-NODE-PROBE-DEGRADED (produces RULE-NODE-MISSING instead).
-	missing := eng.Evaluate(EvaluationContext{
-		Node: probe.NodeResult{
-			Found: false,
-			Error: "not found",
-		},
-	})
-	if _, ok := findRule(missing, "RULE-NODE-PROBE-DEGRADED"); ok {
-		t.Errorf("did not expect RULE-NODE-PROBE-DEGRADED when FailureType is empty")
-	}
-	if _, ok := findRule(missing, "RULE-NODE-MISSING"); !ok {
-		t.Errorf("expected RULE-NODE-MISSING when FailureType is empty")
+	for _, f := range findings {
+		if strings.HasPrefix(f.ID, "RULE-NODE-") {
+			t.Errorf("expected no RULE-NODE-* finding on failed node probe, got %s (%+v)", f.ID, f)
+		}
 	}
 }
 
